@@ -14,17 +14,17 @@ describe("ServiceContainer", () => {
   it("provides and resolves typed services", () => {
     const token = createServiceToken<{ answer: number }>("answer");
     const container = new ServiceContainer();
-    container.provide(token, { answer: 42 });
-    expect(container.resolve(token)).toEqual({ answer: 42 });
-    expect(container.has(token)).toBe(true);
+    container.provide("module-a", token, { answer: 42 });
+    expect(container.resolve(token, "module-a")).toEqual({ answer: 42 });
+    expect(container.has(token, "module-a")).toBe(true);
     expect(container.list()).toEqual(["answer"]);
   });
 
   it("rejects duplicate registration", () => {
     const token = createServiceToken<string>("duplicate");
     const container = new ServiceContainer();
-    container.provide(token, "first");
-    expect(() => container.provide(token, "second")).toThrow(
+    container.provide("module-a", token, "first");
+    expect(() => container.provide("module-b", token, "second")).toThrow(
       'Service "duplicate" is already provided',
     );
   });
@@ -32,7 +32,9 @@ describe("ServiceContainer", () => {
   it("throws when resolving an unregistered token", () => {
     const token = createServiceToken<string>("missing");
     const container = new ServiceContainer();
-    expect(() => container.resolve(token)).toThrow('Service "missing" is not registered');
+    expect(() => container.resolve(token, "module-a")).toThrow(
+      'Service "missing" is not registered',
+    );
   });
 
   it("rejects empty token ids", () => {
@@ -110,8 +112,8 @@ describe("ModuleRegistry", () => {
     // Intentionally passed in reverse order: dependency order must be resolved.
     await registry.register([consumer, provider]);
 
-    expect(registry.resolve(greetingToken)).toBe("hello world");
-    expect(registry.has(sourceToken)).toBe(true);
+    expect(registry.resolve(greetingToken, "consumer")).toBe("hello world");
+    expect(registry.has(sourceToken, "consumer")).toBe(true);
   });
 
   it("supports modules without a register function", async () => {
