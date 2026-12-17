@@ -17,20 +17,21 @@ Personal AI OS 是一个个人 AI 工作台，采用**模块化单体（Modular 
 
 - **V0.1 基础工程**已完成：Monorepo、Core Framework、数据库、API、Web 状态页、Worker/MCP 骨架、文档。
 - **Core V0.1 模块管理系统**已实现并通过审查修复：生命周期、服务权限隔离、配置校验、路由挂载、健康检查。
+- **Core V0.2 API 组合根接入**已完成：API 使用 Core 生命周期、模块路由挂载、全局数据库服务、健康聚合与带宽限期的幂等关闭。
 - 业务模块（dashboard / ai-chat / settings）目前仅导出模块元数据，无业务实现。
 - Better Auth、AI Provider、Tool Registry、Task Engine、MCP、R2 Storage 仍为占位包或规划项。
 
 ## 技术栈
 
-| 层次     | 技术                                                                 |
-| -------- | -------------------------------------------------------------------- |
-| 语言     | TypeScript（strict，当前锁定 6.0.3）                                 |
-| 运行时   | Node.js >= 22（已验证 24.18.1）、pnpm 10、Turborepo                  |
-| 前端     | React 19 + Vite + Tailwind CSS v4 + shadcn/ui                         |
-| 后端     | Hono 5 + Node.js、Zod、pino                                          |
-| 数据库   | PostgreSQL 17 + pgvector、Drizzle ORM + `pg`、drizzle-kit            |
+| 层次      | 技术                                                                 |
+| --------- | -------------------------------------------------------------------- |
+| 语言      | TypeScript（strict，当前锁定 6.0.3）                                 |
+| 运行时    | Node.js >= 22（已验证 24.18.1）、pnpm 10、Turborepo                  |
+| 前端      | React 19 + Vite + Tailwind CSS v4 + shadcn/ui                        |
+| 后端      | Hono 5 + Node.js、Zod、pino                                          |
+| 数据库    | PostgreSQL 17 + pgvector、Drizzle ORM + `pg`、drizzle-kit            |
 | 测试/规范 | Vitest、ESLint 9 flat config、Prettier                               |
-| 后续规划 | Better Auth、pg-boss、MCP TypeScript SDK、Cloudflare Pages/Tunnel/R2 |
+| 后续规划  | Better Auth、pg-boss、MCP TypeScript SDK、Cloudflare Pages/Tunnel/R2 |
 
 ## 部署方式
 

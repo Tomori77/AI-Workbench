@@ -1,13 +1,19 @@
 import { fileURLToPath } from "node:url";
-import { serve } from "@hono/node-server";
-import { loadEnvFile, ModuleRegistry } from "@ai-os/core";
-import { createDatabaseClient } from "@ai-os/database";
+import {
+  createServiceToken,
+  loadEnvFile,
+  ModuleRegistry,
+  type ModuleDefinition,
+} from "@ai-os/core";
+import { createDatabaseClient, type DatabaseClient } from "@ai-os/database";
 import { createLogger } from "@ai-os/logger";
 import { aiChatModule } from "@ai-os/module-ai-chat";
 import { dashboardModule } from "@ai-os/module-dashboard";
 import { settingsModule } from "@ai-os/module-settings";
 import { createApp } from "./app.js";
 import { loadApiEnv, parseCorsOrigins } from "./env.js";
+import { startHttpServer } from "./http-server.js";
+import { ApiLifecycle } from "./lifecycle.js";
 import { readPackageVersion } from "./version.js";
 
 // Precedence: local/.env (gitignored local config) > root .env > apps/api/.env.
@@ -38,38 +44,64 @@ try {
   );
 }
 
+const modules: readonly ModuleDefinition<unknown>[] = [
+  dashboardModule,
+  aiChatModule,
+  settingsModule,
+];
+const databaseToken = createServiceToken<DatabaseClient>("database");
 const registry = new ModuleRegistry({ logger });
-await registry.register([dashboardModule, aiChatModule, settingsModule]);
-logger.info(
-  { modules: registry.list().map((module) => module.id) },
-  "application modules registered",
-);
+registry.registerGlobalService(databaseToken, database);
 
-const app = createApp({
+const lifecycle = new ApiLifecycle({
   logger,
   database,
-  version,
-  corsOrigins: parseCorsOrigins(env.CORS_ORIGINS),
+  registry,
+  modules,
+  createApp: () =>
+    createApp({
+      logger,
+      database,
+      version,
+      corsOrigins: parseCorsOrigins(env.CORS_ORIGINS),
+      registry,
+    }),
+  startHttp: (app) =>
+    startHttpServer(app, {
+      hostname: env.API_HOST,
+      port: env.API_PORT,
+      logger,
+    }),
 });
 
-const server = serve({ fetch: app.fetch, hostname: env.API_HOST, port: env.API_PORT }, (info) => {
+try {
+  await lifecycle.start();
   logger.info(
-    { host: info.address, port: info.port, version },
-    "Personal AI OS API server listening",
+    { modules: registry.list().map((module) => module.id) },
+    "application modules started",
   );
-});
+} catch (error) {
+  logger.error({ err: error }, "API startup failed; exiting");
+  process.exit(1);
+}
 
-let shuttingDown = false;
+let shutdownPromise: Promise<void> | undefined;
 
-async function shutdown(signal: string): Promise<void> {
-  if (shuttingDown) {
-    return;
+function shutdown(signal: string): Promise<void> {
+  if (shutdownPromise !== undefined) {
+    return shutdownPromise;
   }
-  shuttingDown = true;
-  logger.info({ signal }, "shutting down API server");
-  server.close();
-  await database.close();
-  process.exit(0);
+
+  shutdownPromise = (async () => {
+    logger.info({ signal }, "shutting down API server");
+    try {
+      await lifecycle.shutdown(signal);
+    } finally {
+      process.exit(0);
+    }
+  })();
+
+  return shutdownPromise;
 }
 
 process.on("SIGINT", () => {

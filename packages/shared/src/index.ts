@@ -9,7 +9,9 @@ export {
   healthCheckStatusSchema,
   healthResponseSchema,
   healthStatusSchema,
+  moduleHealthStatusSchema,
   type HealthCheckStatus,
   type HealthResponse,
   type HealthStatus,
+  type ModuleHealthStatus,
 } from "./health.js";

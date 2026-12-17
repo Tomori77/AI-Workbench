@@ -24,6 +24,22 @@ describe("healthResponseSchema", () => {
     expect(healthResponseSchema.parse(degraded)).toEqual(degraded);
   });
 
+  it("accepts an optional module health map", () => {
+    const withModules = {
+      ...validHealth,
+      checks: { database: "ok", modules: { bookmarks: "ok", knowledge: "degraded" } },
+    };
+    expect(healthResponseSchema.parse(withModules)).toEqual(withModules);
+  });
+
+  it("rejects invalid module health statuses", () => {
+    const result = healthResponseSchema.safeParse({
+      ...validHealth,
+      checks: { database: "ok", modules: { bookmarks: "unavailable" } },
+    });
+    expect(result.success).toBe(false);
+  });
+
   it("rejects an unknown status", () => {
     const result = healthResponseSchema.safeParse({ ...validHealth, status: "down" });
     expect(result.success).toBe(false);

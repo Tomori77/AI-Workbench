@@ -14,37 +14,38 @@
 
 ## 目录与职责
 
-| 层次       | 位置            | 职责                                                                   |
-| ---------- | --------------- | ---------------------------------------------------------------------- |
-| 应用       | `apps/*`        | 进程入口、依赖装配、HTTP 路由挂载、模块生命周期、优雅关闭             |
-| 能力包     | `packages/*`    | Core、Database、Logger、Shared、API Client 等基础设施与横切能力        |
-| 业务模块   | `modules/*`     | 具体业务功能，通过 `ModuleContext` / Service Token 接入 Core           |
-| 核心框架   | `packages/core` | 错误模型、环境校验、模块注册/生命周期/权限、配置、路由、健康检查       |
-| 专题文档   | `docs/*`        | 架构、数据库、API、模块、部署的详细说明                                |
+| 层次     | 位置            | 职责                                                             |
+| -------- | --------------- | ---------------------------------------------------------------- |
+| 应用     | `apps/*`        | 进程入口、依赖装配、HTTP 路由挂载、模块生命周期、优雅关闭        |
+| 能力包   | `packages/*`    | Core、Database、Logger、Shared、API Client 等基础设施与横切能力  |
+| 业务模块 | `modules/*`     | 具体业务功能，通过 `ModuleContext` / Service Token 接入 Core     |
+| 核心框架 | `packages/core` | 错误模型、环境校验、模块注册/生命周期/权限、配置、路由、健康检查 |
+| 专题文档 | `docs/*`        | 架构、数据库、API、模块、部署的详细说明                          |
 
 ## 模块边界
 
 - 每个模块有唯一 `id`、`name`、`version`，可声明 `dependsOn`、`routePrefix`、`configSchema`。
 - 模块配置只能通过自身 Zod schema 解析后注入 `context.config`，不能直接访问完整 env。
-- 模块路由由 `createRoutes(context)` 返回 Hono 子应用，由 Registry 挂载到 `/api/v1/<routePrefix>`。
-- 模块健康检查由 `healthCheck(context)` 提供，由 Registry 聚合。
+- 模块路由由 `createRoutes(context)` 返回 Hono 子应用，由 Registry 挂载到 `/api/v1/<routePrefix>`；`/api/v1/system` 为保留前缀，业务模块不得使用 `system`。
+- 模块健康检查由 `healthCheck(context)` 提供，由 Registry 聚合；API 健康接口合并数据库与模块状态。
 - 模块间能力交换只能使用 `createServiceToken<T>(id)`；`ServiceContainer` 记录 owner 并按依赖闭包校验权限。
 - 核心模块契约细节见 `CORE.md`。
 
 ## 应用与基础设施现状
 
-- **API**：Hono + `@hono/node-server`，所有路由挂载在 `/api/v1`；统一错误 envelope；CORS 白名单来自 `CORS_ORIGINS`。当前仅实现 `/api/v1/system/health`。
+- **API**：Hono + `@hono/node-server`，所有路由挂载在 `/api/v1`；统一错误 envelope；CORS 白名单来自 `CORS_ORIGINS`。已接入 Core 生命周期：全局数据库服务、`initialize → mountRoutes → start → HTTP`、健康聚合、10 秒关闭宽限期与幂等关闭。
 - **Web**：React + Vite + Tailwind v4 + shadcn/ui，单页系统状态页；开发态 Vite 代理 `/api` 到 API。
 - **Worker**：仅启动骨架，任务引擎尚未接入。
 - **MCP Server**：stdio 最小骨架，未注册工具。
 - **Database**：PostgreSQL 17 + pgvector，Drizzle ORM；V0.1 无业务表，仅启用 pgvector 扩展。
 - **部署**：仅本地 Docker Compose 数据库已实现；生产拓扑为规划，见 `docs/deployment/README.md`。
 
-## 当前集成状态（TODO）
+## 当前集成状态
 
-- `apps/api/src/index.ts` 目前仍使用兼容别名 `registry.register([...])` 注册模块元数据；尚未调用 `initialize`/`start`/`stop`、`mountRoutes`、`checkHealth`。
-- API 优雅关闭当前未等待 `server.close()` 完成（已知告警，待后续修复）。
-- 现有 `docs/architecture/README.md` 与 `docs/modules/README.md` 仍主要描述 Core 旧接口，待同步更新。
+- API 组合根已使用 `ApiLifecycle` 管理启动/失败清理/关闭；HTTP Server 关闭支持宽限期与能力检测。
+- `register` 仅用于注册服务、依赖与静态配置；长期资源在 `start` 创建、`stop` 释放。
+- `docs/architecture/README.md` 与 `docs/modules/README.md` 已与 Core V0.1/V0.2 实际接口同步。
+- API 认证、业务模块功能与生产部署尚未实现。
 
 ## 架构原则
 

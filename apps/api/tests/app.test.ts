@@ -1,3 +1,4 @@
+import type { ModuleRegistry } from "@ai-os/core";
 import { createLogger } from "@ai-os/logger";
 import { API_BASE_PATH, apiErrorResponseSchema, healthResponseSchema } from "@ai-os/shared";
 import { describe, expect, it, vi } from "vitest";
@@ -5,13 +6,17 @@ import { createApp } from "../src/app.js";
 
 const logger = createLogger({ name: "api-test", level: "silent" });
 
-function buildApp(checkConnection: () => Promise<void>) {
+function buildApp(
+  checkConnection: () => Promise<void>,
+  registry?: Pick<ModuleRegistry, "checkHealth">,
+) {
   return createApp({
     logger,
     database: { checkConnection },
     version: "0.1.0-test",
     corsOrigins: ["http://localhost:5173"],
     startedAt: Date.now() - 5_000,
+    ...(registry !== undefined ? { registry } : {}),
   });
 }
 
@@ -44,6 +49,53 @@ describe("GET /api/v1/system/health", () => {
     const body = healthResponseSchema.parse(await response.json());
     expect(body.status).toBe("degraded");
     expect(body.checks.database).toBe("unavailable");
+  });
+
+  it("returns 200 ok when database and all modules are healthy", async () => {
+    const checkHealth = vi.fn(async () => ({
+      bookmarks: { status: "ok" as const },
+      knowledge: { status: "ok" as const },
+    }));
+    const app = buildApp(async () => undefined, { checkHealth });
+
+    const response = await app.request(`${API_BASE_PATH}/system/health`);
+
+    expect(response.status).toBe(200);
+    const body = healthResponseSchema.parse(await response.json());
+    expect(body.status).toBe("ok");
+    expect(body.checks.database).toBe("ok");
+    expect(body.checks.modules).toEqual({ bookmarks: "ok", knowledge: "ok" });
+    expect(checkHealth).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 503 degraded when any module is degraded", async () => {
+    const checkHealth = vi.fn(async () => ({
+      bookmarks: { status: "ok" as const },
+      knowledge: { status: "degraded" as const, details: { reason: "index missing" } },
+    }));
+    const app = buildApp(async () => undefined, { checkHealth });
+
+    const response = await app.request(`${API_BASE_PATH}/system/health`);
+
+    expect(response.status).toBe(503);
+    const body = healthResponseSchema.parse(await response.json());
+    expect(body.status).toBe("degraded");
+    expect(body.checks.database).toBe("ok");
+    expect(body.checks.modules).toEqual({ bookmarks: "ok", knowledge: "degraded" });
+  });
+
+  it("returns 503 degraded when module health checks throw", async () => {
+    const checkHealth = vi.fn(async () => {
+      throw new Error("module health unavailable");
+    });
+    const app = buildApp(async () => undefined, { checkHealth });
+
+    const response = await app.request(`${API_BASE_PATH}/system/health`);
+
+    expect(response.status).toBe(503);
+    const body = healthResponseSchema.parse(await response.json());
+    expect(body.status).toBe("degraded");
+    expect(body.checks.modules).toEqual({});
   });
 });
 

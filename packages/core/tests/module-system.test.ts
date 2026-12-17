@@ -592,6 +592,34 @@ describe("ModuleRegistry routes", () => {
     expect(secondRegister).not.toHaveBeenCalled();
     expect(registry.state).toBe("idle");
   });
+
+  it("rejects the reserved system route prefix from module ids and normalized prefixes", async () => {
+    const cases = [
+      { id: "system", name: "System" },
+      { id: "custom", name: "Custom", routePrefix: " /system/ " },
+      { id: "custom-slash", name: "Custom Slash", routePrefix: "/system" },
+      { id: "custom-trailing", name: "Custom Trailing", routePrefix: "system/" },
+    ];
+
+    for (const testCase of cases) {
+      const register = vi.fn();
+      const registry = new ModuleRegistry({ logger });
+      await expect(
+        registry.initialize([
+          defineModule({
+            id: testCase.id,
+            name: testCase.name,
+            version: "1.0.0",
+            ...(testCase.routePrefix !== undefined ? { routePrefix: testCase.routePrefix } : {}),
+            register,
+          }),
+        ]),
+      ).rejects.toThrow('Route prefix "system" is reserved');
+
+      expect(register).not.toHaveBeenCalled();
+      expect(registry.state).toBe("idle");
+    }
+  });
 });
 
 describe("ModuleRegistry health checks", () => {

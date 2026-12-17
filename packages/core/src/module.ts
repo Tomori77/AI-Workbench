@@ -41,8 +41,11 @@ export interface ModuleDefinition<C = Record<string, never>> {
   readonly dependsOn?: readonly string[];
   readonly routePrefix?: string;
   readonly configSchema?: ZodType<C>;
+  /** Register services, dependencies and static configuration only; do not allocate long-lived runtime resources. */
   register?(context: ModuleContext<C>): void | Promise<void>;
+  /** Create long-lived runtime resources; released in stop. */
   start?(context: ModuleContext<C>): void | Promise<void>;
+  /** Release runtime resources created in start. */
   stop?(context: ModuleContext<C>): void | Promise<void>;
   createRoutes?(context: ModuleContext<C>): Hono;
   healthCheck?(context: ModuleContext<C>): ModuleHealth | Promise<ModuleHealth>;
@@ -104,6 +107,8 @@ interface PreparedModule {
 interface ModuleRuntime extends PreparedModule {
   state: ModuleState;
 }
+
+const RESERVED_ROUTE_PREFIXES: ReadonlySet<string> = new Set(["system"]);
 
 function normalizeRoutePrefix(moduleId: string, routePrefix: string | undefined): string {
   const prefix = (routePrefix ?? moduleId).trim().replace(/^\/+|\/+$/g, "");
@@ -530,6 +535,9 @@ export class ModuleRegistry {
     const prefixes = new Map<string, string>();
     for (const module of modules) {
       const prefix = normalizeRoutePrefix(module.id, module.routePrefix);
+      if (RESERVED_ROUTE_PREFIXES.has(prefix)) {
+        throw new Error(`Route prefix "${prefix}" is reserved`);
+      }
       const existingModuleId = prefixes.get(prefix);
       if (existingModuleId !== undefined) {
         throw new Error(

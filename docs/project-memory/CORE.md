@@ -11,6 +11,7 @@
 - 依赖与路由：`dependsOn?`、`routePrefix?`（默认模块 id，规范化后必须非空且全局唯一）。
 - 配置：`configSchema?: ZodType<C>`。
 - 生命周期与扩展：`register?`、`start?`、`stop?`、`createRoutes?`、`healthCheck?`。
+- 生命周期契约：`register` 仅用于同步/异步注册服务、依赖和静态配置，不得分配需要长期释放的运行时资源；长期资源统一在 `start` 创建、在 `stop` 释放。
 - `defineModule<C>(definition)` 保持泛型推断，兼容旧的无配置模块写法。
 
 `ModuleContext<C>` 仅暴露：
@@ -65,6 +66,7 @@
 ## 路由挂载
 
 - `mountRoutes(app, basePath = "/api/v1")` 仅允许在 `initialized` 或 `started` 状态调用。
+- 保留前缀：`system` 为保留路由前缀（对应 `/api/v1/system`），`initialize` 阶段拒绝模块 id 为 `system`（默认前缀）或规范化后 `routePrefix` 为 `system` 的定义。
 - 初始化阶段已检查规范化后的 `routePrefix` 唯一；挂载时再次防御性检查。
 - 先创建并校验所有模块的 Hono 路由（必须含 `fetch`/`route` 函数），全部成功后才执行 `app.route()`，减少部分挂载风险。
 - 同一 Registry 仅允许成功挂载一次：成功后 `routesMounted = true`；再次调用抛 `"Module routes have already been mounted"`，不会重复执行 `createRoutes()`。
@@ -86,4 +88,4 @@
 
 - `packages/core/tests/module-registry.test.ts`：基础容器/注册兼容测试。
 - `packages/core/tests/module-system.test.ts`：权限、生命周期、回滚、配置隔离、路由、健康检查等。
-- 当前 Core 共 4 个测试文件、45 项测试通过。
+- 当前 Core 共 4 个测试文件、46 项测试通过。

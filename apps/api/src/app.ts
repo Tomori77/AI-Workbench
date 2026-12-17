@@ -1,4 +1,4 @@
-import { isAppError, toErrorPayload } from "@ai-os/core";
+import { isAppError, toErrorPayload, type ModuleRegistry } from "@ai-os/core";
 import type { DatabaseClient } from "@ai-os/database";
 import type { Logger } from "@ai-os/logger";
 import { API_BASE_PATH, type ApiErrorCode, type ApiErrorResponse } from "@ai-os/shared";
@@ -15,6 +15,7 @@ export interface CreateAppOptions {
   version: string;
   corsOrigins: readonly string[];
   startedAt?: number;
+  registry?: Pick<ModuleRegistry, "checkHealth">;
 }
 
 function toContentfulStatus(status: number): ContentfulStatusCode {
@@ -85,6 +86,7 @@ export function createApp(options: CreateAppOptions): Hono {
   });
 
   const api = new Hono();
+  const registry = options.registry;
   api.route(
     "/system",
     createSystemRoutes({
@@ -92,6 +94,7 @@ export function createApp(options: CreateAppOptions): Hono {
       logger: options.logger,
       version: options.version,
       ...(options.startedAt !== undefined ? { startedAt: options.startedAt } : {}),
+      ...(registry !== undefined ? { checkModules: () => registry.checkHealth() } : {}),
     }),
   );
   app.route(API_BASE_PATH, api);
