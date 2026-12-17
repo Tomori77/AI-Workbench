@@ -1,0 +1,42 @@
+{
+  "name": "personal-ai-os",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal AI OS — a modular monolith AI workbench",
+  "packageManager": "pnpm@10.16.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "dev:web": "turbo run dev --filter=@ai-os/web",
+    "dev:api": "turbo run dev --filter=@ai-os/api",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:generate": "pnpm --filter @ai-os/database db:generate",
+    "db:migrate": "pnpm --filter @ai-os/database db:migrate",
+    "db:check": "pnpm --filter @ai-os/database db:check",
+    "docker:db:up": "docker-compose up -d postgres",
+    "docker:db:down": "docker-compose down",
+    "docker:db:logs": "docker-compose logs -f postgres"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.17",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}

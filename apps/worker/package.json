@@ -1,0 +1,20 @@
+{
+  "name": "@ai-os/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal AI OS background worker bootstrap (task engine arrives in a later phase).",
+  "main": "./dist/index.js",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ai-os/core": "workspace:*",
+    "@ai-os/logger": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

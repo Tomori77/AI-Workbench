@@ -1,0 +1,100 @@
+import { isAppError, toErrorPayload } from "@ai-os/core";
+import type { DatabaseClient } from "@ai-os/database";
+import type { Logger } from "@ai-os/logger";
+import { API_BASE_PATH, type ApiErrorCode, type ApiErrorResponse } from "@ai-os/shared";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { HTTPException } from "hono/http-exception";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { ZodError } from "zod";
+import { createSystemRoutes } from "./routes/system.js";
+
+export interface CreateAppOptions {
+  logger: Logger;
+  database: Pick<DatabaseClient, "checkConnection">;
+  version: string;
+  corsOrigins: readonly string[];
+  startedAt?: number;
+}
+
+function toContentfulStatus(status: number): ContentfulStatusCode {
+  // AppError validates its status; Hono's type only narrows literal unions.
+  return status as ContentfulStatusCode;
+}
+
+function errorCodeForStatus(status: number): ApiErrorCode {
+  if (status === 401) return "UNAUTHORIZED";
+  if (status === 403) return "FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 409) return "CONFLICT";
+  return "BAD_REQUEST";
+}
+
+export function createApp(options: CreateAppOptions): Hono {
+  const app = new Hono();
+
+  app.use(
+    "*",
+    cors({
+      origin: [...options.corsOrigins],
+      allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowHeaders: ["Content-Type", "Authorization"],
+      credentials: true,
+    }),
+  );
+
+  app.onError((error, c) => {
+    if (isAppError(error)) {
+      const payload = toErrorPayload(error);
+      return c.json(payload.body, toContentfulStatus(payload.status));
+    }
+
+    if (error instanceof ZodError) {
+      const payload = toErrorPayload(error);
+      return c.json(payload.body, toContentfulStatus(payload.status));
+    }
+
+    if (error instanceof HTTPException) {
+      const body: ApiErrorResponse = {
+        error: {
+          code: errorCodeForStatus(error.status),
+          message: error.message,
+        },
+      };
+      return c.json(body, error.status);
+    }
+
+    options.logger.error({ err: error }, "unhandled request error");
+    const body: ApiErrorResponse = {
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Internal server error",
+      },
+    };
+    return c.json(body, 500);
+  });
+
+  app.notFound((c) => {
+    const body: ApiErrorResponse = {
+      error: {
+        code: "NOT_FOUND",
+        message: `Route not found: ${c.req.method} ${c.req.path}`,
+      },
+    };
+    return c.json(body, 404);
+  });
+
+  const api = new Hono();
+  api.route(
+    "/system",
+    createSystemRoutes({
+      database: options.database,
+      logger: options.logger,
+      version: options.version,
+      ...(options.startedAt !== undefined ? { startedAt: options.startedAt } : {}),
+    }),
+  );
+  app.route(API_BASE_PATH, api);
+
+  return app;
+}
