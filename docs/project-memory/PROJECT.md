@@ -11,15 +11,16 @@ Personal AI OS 是一个个人 AI 工作台，采用**模块化单体（Modular 
 - 提供统一、可扩展的模块管理机制，支持未来接入 Bookmarks、Knowledge、AI Chat、MCP 及自定义第三方模块。
 - 模块之间不直接访问内部实现或数据，只能通过 Service Token 交换能力。
 - 保持工程结构清晰、可测试、可类型检查，避免过度设计，不引入微服务。
-- 后续接入认证、AI Provider、Tool Registry、后台任务、MCP、对象存储等能力。
+- 后续接入认证、AI Provider 接入 API、Tool Registry、后台任务、MCP、对象存储等能力。
 
 ## 当前阶段
 
 - **V0.1 基础工程**已完成：Monorepo、Core Framework、数据库、API、Web 状态页、Worker/MCP 骨架、文档。
 - **Core V0.1 模块管理系统**已实现并通过审查修复：生命周期、服务权限隔离、配置校验、路由挂载、健康检查。
 - **Core V0.2 API 组合根接入**已完成：API 使用 Core 生命周期、模块路由挂载、全局数据库服务、健康聚合与带宽限期的幂等关闭。
+- **AI Provider V0.1** 已在 `@ai-os/ai` 实现：统一 Provider Adapter、DeepSeek 对话/SSE 适配器、静态模型配置、`AiService` 运行时、用量校验/估算、超时/重试/取消与 Core 模块接入；尚未接入 `apps/api`（已完成，尚未 Git 提交）。
 - 业务模块（dashboard / ai-chat / settings）目前仅导出模块元数据，无业务实现。
-- Better Auth、AI Provider、Tool Registry、Task Engine、MCP、R2 Storage 仍为占位包或规划项。
+- Better Auth、Tool Registry、Task Engine、MCP、R2 Storage 仍为占位包或规划项。
 
 ## 技术栈
 

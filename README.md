@@ -2,7 +2,7 @@
 
 个人 AI 工作台（Personal AI OS）— 采用模块化单体（Modular Monolith）架构，所有业务功能基于 Core Framework 扩展。
 
-> **当前版本：V0.1 基础工程**。仅包含可运行的 Monorepo 骨架与基础设施，**不包含具体业务功能**。
+> **当前阶段：V0.1 基础工程 + Core V0.1/V0.2 + AI Provider V0.1**。Core 模块系统与 API 生命周期已接入；AI Provider 已在 `@ai-os/ai` 实现但尚未接入 API 路由；业务模块功能尚未实现。
 
 ## 技术栈
 
@@ -30,7 +30,7 @@ packages/
   api-client/   类型化 API 客户端
   logger/       pino 结构化日志（敏感字段脱敏）
   auth/         占位包（规划：Better Auth）
-  ai/           占位包（规划：AI Provider Adapter）
+  ai/           AI Provider 能力包（V0.1：AiService、DeepSeek、流式、超时/取消/重试、用量、Core Module）
   tools/        占位包（规划：Tool Registry）
   mcp/          占位包（规划：MCP Client / Server 公共能力）
   tasks/        占位包（规划：Task Engine / pg-boss）
@@ -121,6 +121,18 @@ pnpm dev:web   # 仅 Web（自动先构建依赖包）
 | `pnpm db:check`                       | 验证数据库连接与 pgvector 扩展         |
 | `pnpm docker:db:up` / `down` / `logs` | 管理本地 PostgreSQL 容器               |
 
+## AI Provider（V0.1）
+
+`@ai-os/ai` 已实现统一 AI Provider 能力包，详见 [`packages/ai/README.md`](packages/ai/README.md)：
+
+- **AiService**：统一 Provider/模型目录与 `complete` / `stream` 调用入口
+- **DeepSeek Provider**：基于内置 `fetch` 的普通对话与 SSE 流式请求
+- **超时、取消与重试**：首包/流式空闲超时、`AbortSignal` 取消、可重试错误指数退避
+- **Token Usage 统计**：Provider 用量校验；不完整或非法时整体估算并标记来源
+- **Core Module 生命周期集成**：`createAiModule()` / `aiServiceToken`、配置校验、健康检查、`start` / `stop`；缺少密钥时降级且不发起网络请求
+
+当前尚未接入 `apps/api` 路由与数据库持久化。
+
 ## API 一览（V0.1）
 
 | 方法  | 路径                    | 说明                                                                                                     |
@@ -132,7 +144,8 @@ pnpm dev:web   # 仅 Web（自动先构建依赖包）
 ## 当前阶段明确未包含
 
 - 认证、会话与权限校验（`@ai-os/auth` 为占位包）
-- AI Provider、Tool Registry、Task Engine、MCP Client、R2 Storage（对应包均为占位包）
+- Tool Registry、Task Engine、MCP Client、R2 Storage（对应包均为占位包）
+- AI Provider 接入 API 路由与数据库持久化（`@ai-os/ai` V0.1 已实现）
 - 业务模块功能（`modules/*` 仅注册模块元数据）
 - 生产部署配置（Cloudflare Pages / Tunnel / R2 等仅见部署规划文档）
 

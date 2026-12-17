@@ -37,6 +37,7 @@
 - **Web**：React + Vite + Tailwind v4 + shadcn/ui，单页系统状态页；开发态 Vite 代理 `/api` 到 API。
 - **Worker**：仅启动骨架，任务引擎尚未接入。
 - **MCP Server**：stdio 最小骨架，未注册工具。
+- **AI（`@ai-os/ai`）**：`createAiModule()` 通过 Service Token（`ai.service`）提供 `AiService`；静态模型来自 `DEEPSEEK_MODELS` 配置，DeepSeek 适配器基于内置 `fetch` 实现对话与 SSE 流式输出；缺少 API Key 时降级（不注册 Provider/模型，健康 `degraded`，调用返回 `CONFIG`）。支持超时/取消/重试、Token Usage 校验与估算以及 Core Module 生命周期集成；尚未接入 API 路由或数据库持久化（V0.1 已完成，尚未 Git 提交）。
 - **Database**：PostgreSQL 17 + pgvector，Drizzle ORM；V0.1 无业务表，仅启用 pgvector 扩展。
 - **部署**：仅本地 Docker Compose 数据库已实现；生产拓扑为规划，见 `docs/deployment/README.md`。
 

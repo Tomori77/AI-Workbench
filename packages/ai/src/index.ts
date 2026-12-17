@@ -1,7 +1,36 @@
-/**
- * @ai-os/ai — placeholder package.
- *
- * Planned scope: a unified AI Provider adapter interface and provider
- * implementations. No runtime code is implemented in V0.1 by design.
- */
-export {};
+export {
+  AI_ERROR_CODES,
+  AiError,
+  isAiError,
+  isRetryableAiErrorCode,
+  type AiErrorCode,
+  type AiErrorOptions,
+} from "./errors.js";
+export { AI_MODULE_ID, aiServiceToken, createAiModule } from "./module.js";
+export {
+  DEEPSEEK_PROVIDER_ID,
+  createDeepSeekProvider,
+  type DeepSeekProviderConfig,
+} from "./providers/deepseek.js";
+export type { AiProvider } from "./provider.js";
+export type {
+  AiCallMetadata,
+  AiCallOptions,
+  AiFinishReason,
+  AiMessage,
+  AiModel,
+  AiModelCapabilities,
+  AiModelDefinition,
+  AiProviderCompletion,
+  AiProviderContext,
+  AiProviderHealth,
+  AiProviderInfo,
+  AiProviderStreamEvent,
+  AiProviderUsage,
+  AiRequest,
+  AiResponse,
+  AiRole,
+  AiService,
+  AiStreamEvent,
+  AiTokenUsage,
+} from "./types.js";
