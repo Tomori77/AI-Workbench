@@ -1,99 +1,86 @@
-# 一次性静态部署向导（V0.1 提案）
+# 一次性静态部署向导（V0.1 已确认架构与阶段 B/C 实现）
 
-> 状态（2026-12-18）：仅架构设计，**未新增部署页面/脚本/配置，未修改依赖，未实际执行部署**。部署向导不是长期存在的部署管理中心，不保存账号、凭证、部署历史或部署状态。
+> 状态（2026-12-18）：**部署向导架构已确认；阶段 B「本地一次性部署执行器」与阶段 C「独立静态向导 UI」已实现；阶段 D 真实环境验证进行中（已执行受控预检/部署验证，修复代理访问与 AI 配置范围调整，待用户手动复测与验收）。**
 >
-> 定位：**独立静态页面**，只用于首次部署或用户主动重新部署；后续日常更新优先使用 **Cloudflare Workers Builds + Git 自动部署**。部署向导不是工作台运行依赖，不可用不影响正式工作台。
+> 已实现代码位置：`apps/deploy-wizard/`（`@ai-os/deploy-wizard`）的 `src/`（执行器、适配器、本地服务、CLI 入口）、`src/ui/`（浏览器端 TypeScript UI）、`static/`（独立 HTML/CSS）与测试。**未修改工作台 Worker/Runtime/Core/Auth/AI/Tools/Frontend 业务实现。**
+>
+> 定位：独立于工作台与增强节点的**一次性本地部署执行器 + 独立静态向导页**，用于首次部署或更新现有项目；日常更新仍优先 Cloudflare Workers Builds + Git 自动部署。部署向导不是工作台运行依赖。
 
-## 1. 必须遵守的安全约束
+## 1. 已确认的安全边界
 
-1. 用户输入的 Cloudflare Account ID 与 API Token 只存在于当前页面内存，仅用于当前部署流程。
-2. 不使用 `localStorage`、`sessionStorage`、IndexedDB、Cookie（含持久 Cookie）保存部署凭证/状态；不写入 URL、hash、查询参数、表单 GET、书签。
-3. 不建立部署历史数据库；不把 Token、Account ID 或部署中的敏感信息写入 D1、R2、KV、Queues、日志、前端构建产物、镜像或部署包。
-4. 页面刷新/关闭/部署结束（成功或失败）时清除输入字段、临时变量与页面状态；不注册 Service Worker；不使用第三方脚本、分析、广告或远程字体。
-5. 日常工作台 Worker 不得获得 Cloudflare 管理 Token，也不得持有/转发部署凭证；部署页面使用**独立来源/独立部署单元**，不共享工作台 Session Cookie、D1/R2/Queues/AI 绑定或业务 Worker 代码。
-6. 错误显示只保留必要、脱敏的信息，不包含 Token、Authorization Header、Secret 值、内部堆栈或敏感配置。
-7. 部署向导不是工作台运行时依赖；未部署/不可用/删除时，正式工作台的认证、收藏夹、文件、AI 与轻量工具不受影响。
-8. 不把“HTTPS 页面”当作 Token 存储安全；安全依赖最小权限、短期凭证、隔离执行与不持久化。
+1. 纯静态页面无法隐藏高权限 Cloudflare Token，HTTPS 页面本身不等于 Token 存储安全。
+2. 因此不采用“浏览器直接持有并调用 Cloudflare API”作为主方案，也不让日常工作台 Worker 代持/转发高权限 Token，不建立长期运行的部署管理后端。
+3. **一次性本地执行器**由用户本机启动，仅监听 `127.0.0.1`（随机端口 + 每轮随机访问 Token + Host/Origin 校验，无 CORS、无任意代理）；Token、Account ID、工作台密码只在本地进程内存中存在，不写入 URL、localStorage/sessionStorage、IndexedDB、Cookie、D1、R2、KV、Queues、日志、仓库、构建产物或普通 Worker 配置。API Token 与工作台密码由用户在部署页手动填写；AI 服务配置不在部署页设置，部署后由用户在工作台内填写。
+4. Cloudflare API 访问限定为部署所需的固定白名单操作（Token 校验、账户检查、Worker 查询、D1 列表/创建、workers.dev 子域查询）；不提供通用 URL 代理或任意 API 调用。Wrangler 复用于本地构建、远程 D1 迁移、Worker/Static Assets 部署和 Secret 配置。
+5. Cloudflare 凭证通过固定请求头/子进程环境变量传递；Worker Secret 通过 stdin 传递；临时 Wrangler 配置文件只包含非敏感参数并在命令结束后删除。错误消息统一脱敏，不回显 Token、密码、Password Hash、Cookie、原始上游响应或堆栈。
+6. 同名资源（Worker/D1）必须检测并要求显式确认；未经确认不复用/不更新；不自动删除任何已存在或已创建资源；任一步失败立即停止后续步骤并保留已创建资源。
+7. 刷新/关闭/取消/部署结束（成功或失败）时清空内存凭据状态；提示用户撤销一次性 Token；阶段 C 页面将补充输入框清空与禁止浏览器持久化。
 
-## 2. 身份认证与页面托管
+## 2. 权限与 Token 最小化
 
-- 向导不验证/不依赖工作台密码 Session：它是静态页面，没有服务端业务状态，也不读取工作台 D1；避免把部署高权限操作绑定到普通业务 Worker。
-- 首次启动：通过 Cloudflare Dashboard、Wrangler 或 Git/Workers Builds 部署这个静态页面/站点；它本身不负责自举。
-- 若向导公开托管，建议用 **Cloudflare Access**（可选外层保护，Zero Trust Free 页面标注 $0、50 用户上限，实施前核对）或仅允许受限来源访问；这不是工作台认证的替代品。
-- 页面本身不含任何真实 Token/Account ID/密钥；即使被访问，也必须由访问者提供自己的 Cloudflare 凭证并受权限约束。
+- 只接受 **Cloudflare API Token**，不接受 Global API Key。
+- 当前 MVP 目标权限（精确权限名称与端点需在真实账号阶段 E 核对）：
+  - Workers Scripts Edit（部署 Worker 与 Static Assets）
+  - D1 Edit（创建数据库与执行远程 Migration）
+  - Account Settings Read / Account 只读（账户与资源检查）
+  - 不申请 Zone/R2/KV/Queues/成员/计费权限；自定义域后续另行评估。
+- Cloudflare 权限多为 Account 级；建议专用 Account/项目资源、短有效期 Token，部署完成即撤销。Worker 运行所需 Secret（仅 `WORKBENCH_PASSWORD_HASH`）与部署 Token 分离，不作为部署记录保存；部署页不设置 DeepSeek Key 或其他 AI 配置，AI 服务配置由用户部署后进入工作台填写。
 
-## 3. 临时执行架构（Token 不进入日常工作台）
+## 3. 阶段 B 已实现设计
 
-### 3.1 首选：浏览器内直接调用 Cloudflare API
+### 3.1 包与固定端口
 
-- 静态页面在用户确认后，使用浏览器 `fetch` 直接把 Token 放在 `Authorization: Bearer` 请求头发送给 `https://api.cloudflare.com`（固定官方主机，禁止任意目标 URL），Token 只在页面 JS 内存中短暂存在。
-- 要求：Cloudflare API 对向导来源的 CORS 允许、缺少/无第三方脚本、严格 CSP `connect-src https://api.cloudflare.com`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`（页面/接口响应）、输入框 autocomplete off、`type=password`。**Cloudflare API 的浏览器 CORS 行为待验证**；若不支持该方案，采用下述回退，而不是让日常工作台 Worker 代持 Token。
+- `src/types.ts`：固定部署请求、`CloudflareApiPort`、`WranglerPort`、`OnlineVerifierPort`、脱敏部署计划/结果/进度类型；无通用 Cloudflare 代理接口。
+- `src/errors.ts`：安全 `DeploymentError`（固定错误码、消息不含敏感信息）。
+- `src/executor.ts`：`DeploymentExecutor` 内存一次性执行器。
+  - `preparePlan(request)`：输入校验 → 只读预检（Token 校验、账户访问、Worker 是否存在、D1 列表、workers.dev 来源、本地 Migration 文件）→ 检测同名 Worker/D1 → 生成不含凭据的 `DeploymentPlan`（`worker`/`database` 动作、来源、Secret 名称、审批要求、警告）并暂存内存。
+  - `confirmAndExecute(approval, { onProgress? })`：校验 `planId`、`confirmed === true`、所有 `approvalRequirements` 已接受；通过后立即消费计划防重放。
+  - 执行顺序：`build` → `database`（创建或复用已有 D1）→ `migrations`（远程 D1 Migration）→ `deploy`（Worker + Static Assets）→ `secrets` → `verify`。
+  - `secrets` 复用 `@ai-os/auth` 的 `hashPassword` 生成本地 Password Hash，仅上传 `WORKBENCH_PASSWORD_HASH`；部署页与执行器不再处理 DeepSeek/AI 配置；所有 Secret 值不进入计划/结果/日志/临时配置。
+  - `verify` 调用线上验证端口；失败停止并抛出脱敏错误。
+  - `cancelPendingPlan()` 清空待确认计划；服务关闭时也会清空。
+- `src/local-server.ts`：仅 `127.0.0.1` 的本地 HTTP 入口，`POST /api/plan`、`POST /api/deploy`、`POST /api/cancel`；请求头 `x-deploy-wizard-token` 为本轮随机访问 Token；校验 Host/Origin；限制请求体 64 KiB；统一 JSON 安全错误 envelope；无 CORS。阶段 C 起额外提供 `GET /`（及 `/ui/styles.css`、`/ui/main.js`、`/ui/app.js`）静态页面/资源，响应带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 与严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`）；HTML 仅在响应时注入本轮本地访问 Token 到 `<meta name="deploy-wizard-access-token">`（静态源文件只含占位符），页面脚本读取后立即从 DOM 移除，不写入 URL/日志/持久化存储。
+- `src/cli.ts`：启动入口（`pnpm --filter @ai-os/deploy-wizard start`，需先 `build`），组合真实适配器并打印 `http://127.0.0.1:<port>/`；仅在标准输出打印访问地址，不打印访问 Token 或其他凭据。
+- `src/wrangler-config.ts`：解析仓库 JSONC Wrangler 配置，生成含绝对路径、生产 `database_id`、`CORS_ORIGINS` 的临时配置；拒绝将 Secret 写入配置。
+- `src/adapters/cloudflare-api.ts`：固定 `https://api.cloudflare.com/client/v4` 白名单端点；Bearer Token 仅在请求头；禁用重定向/凭据；安全错误映射；运行时通过 `EnvHttpProxyAgent` 读取 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`。
+- `src/adapters/wrangler-cli.ts`：复用仓库 Wrangler CLI 与构建流程；Token/Account 仅通过环境变量，Secret 仅通过 stdin，临时配置（0600 权限）用后删除；Windows 构建通过固定 `cmd.exe /d /s /c "pnpm build"` 避免 shell 注入。
+- `src/adapters/online-verifier.ts`：HTTPS 线上冒烟检查（前端 HTML、健康检查、未认证 401、登录 Cookie 属性、Session、登出后失效）；支持代理环境，Cookie/密码只在调用内存中使用，结果只返回布尔检查项；部署不触发或验证 AI 配置。
+- `src/adapters/proxy-fetch.ts`：代理感知运行时 fetch（无代理环境直接使用全局 fetch；GET 短暂连接错误重试一次）。
+- `src/adapters/process-runner.ts`：无 shell 子进程执行器（有界输出、超时、stdin）。
 
-### 3.2 回退方案（按安全优先级）
+### 3.2 阶段 C：独立静态向导 UI
 
-1. **一次性本地执行器/CLI**：静态页面生成不含 Token 的部署计划（资源、步骤、参数清单），用户在本机一次性运行脚本/CLI，从内存/终端输入读取 Token 并向 Cloudflare API 执行；Token 不经过任何 Web 服务器，不写入磁盘/日志；执行结果可选粘贴/本地验证。部署计划生成/执行器为后续实现。
-2. **独立隔离的临时部署执行 Worker（仅在前两者不可行时评估）**：与工作台 Worker 独立脚本/来源/账户绑定；无 D1/R2/KV/Queues/AI 绑定、无工作台代码、无 Service Session、无持久日志；每请求仅内存处理 Token、只允许预定义 Cloudflare API 操作白名单；严格 CSP/CORS 与速率限制；部署完成不保留任何状态。此方案仍让 Token 经过一个 Worker 运行环境，必须单独安全评审并确认日志/追踪不会记录 Authorization/请求体，不默认采用。
+- 页面：`static/index.html` + `static/styles.css` + `src/ui/app.ts`（由 `src/ui/main.ts` 启动，构建到 `dist/ui/{main,app}.js`），无前端框架、无第三方脚本/字体/统计/远程资源；独立页面不进入工作台路由。
+- 表单：Cloudflare Account ID、API Token（`type=password`、`autocomplete=off`）、工作台密码及确认；API Token/密码由用户手动输入，部署页不设置 AI 配置（AI 由用户部署后在工作台内填写）；表单前端只做必填/密码一致校验，不重新实现执行器校验。
+- 预检与计划：调用既有 `POST /api/plan`，展示来源、Worker/D1 创建/更新/复用情况（含现有 D1 ID）、迁移文件、Secret 名称、警告；存在同名资源时逐项展示审批复选框并准确映射到 `acceptedRequirements`。部署页同时用于首次部署与更新现有项目；部署按钮在用户勾选计划确认与全部同名资源审批前禁用，点击后仅发送 `{ planId, confirmed: true, acceptedRequirements }`；不绕过执行器审批逻辑。
+- 执行与结果：调用既有 `POST /api/deploy`；展示固定阶段列表与“部署执行中”状态，成功标记全部完成，失败按安全错误码映射失败阶段并标记后续跳过；失败只展示服务端脱敏错误消息/错误码；成功展示 `origin` 访问地址、迁移/Secret 名称/线上验证结果与撤销 Token 提醒；提供“清空页面状态”。
+- 取消与清理：待确认计划可点击“取消并清空”调用 `POST /api/cancel`；`pagehide` 时若有待确认计划也调用 `/api/cancel`（`keepalive`）；成功/失败/取消/预检失败后清空敏感输入与待确认状态，预检成功即清除 DOM 中的 Token/密码（执行器已在内存持有本轮待确认数据）；`pagehide` 清空表单并丢弃访问 Token；不使用 `localStorage`/`sessionStorage`/IndexedDB/`document.cookie`/URL 参数/日志。当前 `/api/cancel` 只清除待确认计划，**不支持中断已开始的 `/api/deploy` 执行**，页面不伪装可取消执行中的部署（阶段 B 协议未改动）。
 
-## 4. 权限检查与最小权限 Token
+### 3.3 同名资源与失败策略
 
-不建议要求用户创建全局 API Key；只接受 API Token（可设置过期时间，官方创建页面提供 7 天/30 天/90 天/1 年/自定义）。通过 `GET https://api.cloudflare.com/client/v4/user/tokens/verify` 校验 Token 状态（成功不代表拥有所需具体权限）。
+- Preflight 精确匹配 D1 名称；同名多库直接返回 `RESOURCE_CONFLICT`，不继续。
+- 已存在 Worker：计划为 `update`，要求接受 `update-existing-worker`；已存在 D1：计划为 `reuse`，要求接受 `reuse-existing-database` 并展示现有 database ID；均不自动覆盖/删除。部署页复用于首次部署和后续更新；部署成功只复刻当前代码/迁移并更新 Worker Secret（`WORKBENCH_PASSWORD_HASH`），不管理 AI 配置。
+- 失败时按顺序停止：已创建的 D1 保留，不调用任何删除接口；一次性计划已消费，不可重放；错误只暴露安全步骤/消息。
 
-目标部署所需权限类别（实施阶段按官方权限参考核对精确名称/端点）：
+## 4. 阶段 B/C 验证结果与边界
 
-| 资源/操作                         | 最小权限类别（参考）                      | 说明                                                                   |
-| --------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------- |
-| 校验/列出账号资源                 | Account Settings Read（或等效最小读权限） | 只读检查，避免账户管理/成员/计费权限                                   |
-| Workers 脚本与 Static Assets 部署 | Workers Scripts Edit/Write                | 部署 Worker 脚本、版本/静态资源上传；不含 Workers Tail/CI 等不必要权限 |
-| D1 创建与迁移                     | D1 Edit/Write                             | 创建数据库、执行 Migration                                             |
-| R2 Bucket 创建/配置               | Workers R2 Storage Edit/Write             | 仅项目 Bucket                                                          |
-| KV Namespace（启用时）            | Workers KV Storage Edit/Write             | 不启用则不申请                                                         |
-| Queues（启用时）                  | Queues Edit/Write                         | 不启用则不申请                                                         |
-| 自定义域/路由（可选）             | Zone Read + Workers Routes Edit/Write     | 仅当用户选择绑定自有域名/路由                                          |
-| 不申请                            | 账户成员/计费/全局 API Key/其他无关服务   | 原则：不需要的权限一律不勾选                                           |
+- 阶段 B/C 测试（2026-12-18 调整后）：`apps/deploy-wizard` 共 9 个测试文件/51 项通过，覆盖预检只读与脱敏、同名 Worker/D1 检测与显式审批（更新/复用）、必需输入校验、创建/复用流程与调用顺序、D1 ID 传递、仅 `WORKBENCH_PASSWORD_HASH` Secret、失败停止并保留已创建资源、计划不可重放、本地服务认证/Origin/Host/限流/请求体限制、Cloudflare API 固定端点、Wrangler 临时配置/stdin、线上验证 Cookie/Session/登出与失败、代理 fetch、静态页 CSP/Token 注入、表单校验（不含 AI 配置）、计划展示/审批/进度/结果/取消/清空/无浏览器存储；`typecheck`、`build`、ESLint/Prettier 通过。
+- **阶段 D 真实环境验证进展**：已使用真实 Cloudflare Account/临时最小权限 Token 完成只读 API 检查（Token 校验、账户读取、Worker 查询、D1 列表、workers.dev 子域），并通过部署向导完成真实 Wrangler 构建/D1 创建/远程迁移/Worker+Static Assets 部署/`WORKBENCH_PASSWORD_HASH` 配置；首次线上验证因 Node 内置 fetch 未读取代理环境变量导致超时（`ONLINE_VERIFICATION_FAILED`），已修复为代理感知 fetch 并验证首页/健康检查通过。真实登录/Session/登出、D1 表结构、完整更新流程与页面手工交互仍待用户复测；部署失败保留已创建资源，未自动删除。
 
-**范围限制风险（官方核对）**：Cloudflare API Token 权限分组中，Workers Scripts、D1、R2、KV、Queues 等属于 **Account 级作用域**；官方文档只说明 Account/Zone 级 Include/Exclude，未提供按单个 Worker、单个 D1 数据库或单个 R2 Bucket 限制权限的保证。因此高权限 Token 可能覆盖该 Account 下同类全部资源。建议：
+## 5. 后续阶段
 
-- 使用专用 Cloudflare Account（或至少专用项目资源）承载本工作台，降低误伤；
-- 只授予本次部署所需最小权限组、选择最短有效期（如 7 天或自定义短时）；
-- 完成一次性部署后建议用户在 Cloudflare Dashboard **撤销该 Token**；若启用 Workers Builds/Git 自动部署，不需要在日常工作台保留高权限 Token；
-- Token 只在页面内存/临时执行期间使用，不作为运行时 Secret 写入 Worker；Worker 运行所需密钥是独立的最小运行密钥（如密码哈希、数据加密主密钥、用户 AI Provider Key）。
+- **阶段 C 已完成**：独立静态向导 UI 已接入现有本地服务（含部署/更新文案、移除 AI 配置）。
+- **阶段 D 进行中**：真实账号/真实 Wrangler 适配验证已覆盖 API 权限与端点、构建/D1/迁移/部署/Secret、代理修复与首页/健康检查；待完成登录/Session/登出、D1 表结构、同名更新流程和真实浏览器手动复测。可选后续：自定义域、Workers Builds/Git 自动部署、工作台内 AI 配置界面。
 
-## 5. 部署流程
+## 6. Windows 独立部署器阶段 1：SEA 最小验证（2026-12-18）
 
-1. 用户打开独立静态部署向导（首次/主动重新部署）；按托管方式通过限制来源/Cloudflare Access。
-2. 选择部署方式：**推荐 Git 自动部署**（Workers Builds）或本次一次性 Token 部署；Token 部署时输入 Account ID 与 API Token（仅内存，可能显示掩码，输入框不在提交后保留）。
-3. 只读授权检查：校验 Token、账号访问、读取将涉及的 Workers/D1/R2/KV/Queues/路由现状；检查所需权限/缺失权限；不执行写操作。
-4. 生成并展示**部署计划**：创建/更新/跳过/需用户确认的资源清单、预计绑定与 Migration、可选的 Secret 配置项（如 `WORKBENCH_PASSWORD_HASH`、加密主密钥、Provider Key；只在内存中填写，不在日志/结果回显）及影响/风险提示。
-5. 用户明确确认（显式确认部署，不接受 URL 自动触发）。
-6. 按顺序执行最小步骤并逐项显示脱敏状态：创建/确认 D1 → 应用 D1 Migration → 创建 R2 Bucket（及可选 KV/Queues）→ 设置变量/Secrets → 部署 Worker API → 上传 Static Assets/前端 → 配置路由/自定义域（如选择）→ 验证健康与认证重定向。任一步失败立即停止后续破坏性操作，显示失败步骤与脱敏错误。
-7. 验证结果：检查 Worker 部署状态、健康端点/登录页可达性（注意跨域检查方式）；成功只显示本次结果摘要，不保存部署记录。
-8. 失败处理：支持幂等重试；只回滚本次明确创建且用户确认可删的新增资源；已存在数据不自动删除；Worker 版本回滚优先使用 Cloudflare 版本/部署能力（具体回滚操作待验证）；D1 Migration 失败按“停止+修复/从备份恢复”处理，不假设自动逆向迁移。
-9. 结束流程：立即清空页面中 Token、Account ID、Secret 输入与所有临时对象；页面卸载/刷新同样清空；提示用户撤销一次性 Token（若不再使用）；后续更新改用 Git/Workers Builds，不要求再次输入高权限 Token。
+- 方向：仅 Windows x64；Node.js SEA + esbuild 单文件 `deploy-wizard.exe`；运行时不需要 Node/pnpm/Wrangler/项目依赖；本阶段不实现 Cloudflare API 直连部署、Release 下载、migration 或完整发布流水线。
+- 构建：固定 Node.js `v24.18.1`（`C:\NodeJS24\node.exe`）；esbuild 将 `src/sea-entry.ts`、`local-server.ts`、`windows-browser.ts` 与内嵌 UI（HTML/CSS/JS）打包为 CommonJS `sea-entry.cjs`；`node --experimental-sea-config` 生成 SEA blob；`postject` 注入 `NODE_SEA_BLOB` 并设置 fuse `NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:1`。
+- 运行时：`src/sea-entry.ts` 复用 `startLocalExecutorServer` 与现有 UI；仅监听 `127.0.0.1:0`（随机端口）；支持 `--no-open`；默认通过 Windows `cmd.exe /d /s /c start "" <local-url>` 调用默认浏览器；`/api/shutdown` 需要本地访问 Token，响应后关闭服务并退出进程；阶段 1 的 `/api/plan`/`/api/deploy` 返回 `501 NOT_IMPLEMENTED`。
+- UI：`local-server.ts` 支持内存 `staticAssets`（SEA 内嵌资源），保留文件系统回退；新增“关闭部署器”按钮；保留严格 CSP、`no-store`、`X-Frame-Options: DENY`、本地访问 Token 注入与 Host/Origin 校验。
+- 验证：`pnpm --filter @ai-os/deploy-wizard typecheck`、`build`、`test`（11 个测试文件/57 项通过）、`build:sea`、`verify:sea`（PowerShell 干净 PATH 验证）通过；`deploy-wizard.exe` 大小 92,774,400 字节；在含中文和空格的临时路径、PATH 不含 Node/pnpm/Wrangler 的环境验证 HTML/CSS/JS 200、Token 注入、未授权 401、`/api/shutdown` 200、退出码 0、端口释放、无运行时残留文件；SEA fuse 与 blob 标记已检查。自动打开浏览器命令已通过单测；人工双击验证待用户在 Windows 桌面确认。
 
-## 6. 后续更新：Workers Builds + Git 自动部署
-
-- Cloudflare Workers Builds 可将 Worker 连接到 Git 仓库（官方支持 GitHub、GitLab、Artifacts），推送分支触发构建/部署；生产分支生成 Worker Version 并 Promote 为 Active Deployment，非生产分支生成 Preview（不是版本/活动部署）；构建/日志保留 90 天（官方页面核对）。
-- 官方限制/额度（2026-12-18 核对）：Free 3,000 构建分钟/月、1 并发构建、单次构建超时 20 分钟、构建环境 2 vCPU/8GB 内存/20GB 磁盘、64 个环境变量（每个 5KB）；Paid 提高并发/分钟数，但免费核心不要求升级。
-- 首次授权在 Cloudflare Dashboard/Git 集成内完成，凭证由 Cloudflare/Git 平台管理，不进入工作台前端、D1、Worker 或本向导；Wrangler 配置、构建命令与 Secrets 通过仓库/构建配置管理（真实密钥不写入仓库，通过 Cloudflare Secret/构建环境注入）。
-- 版本/回滚：部署页面/Cloudflare Worker 版本历史可查看历史版本；回滚流程需按官方当前版本管理接口/操作验证（**待验证**），不把“自动回滚”写成已确定能力。
-- 该路径是日常代码更新的默认方案；一次性部署向导只在首次搭建或用户主动重新部署时使用。
-
-## 7. 与工作台/增强节点的关系
-
-- 部署向导不是工作台模块，不出现在日常导航的业务功能中作为长期管理中心；工作台可以仅提供一个指向外部向导页面的说明链接/文档（可选）。
-- 增强节点通过独立的一次性注册令牌注册到 Cloudflare 控制面，不使用部署向导的 Cloudflare API Token，也不由向导管理节点生命周期。
-- 部署向导设置的运行密钥（密码哈希、数据加密主密钥、Provider Key）通过 Cloudflare Secret 注入 Worker，不经过 D1 部署记录，也不留给部署页面持久保存。
-
-## 8. 待验证与待确认
-
-- Cloudflare API 是否允许本向导来源直接浏览器访问（CORS）；若不允许，采用本地一次性 CLI 还是隔离临时执行 Worker。
-- Workers 脚本/Static Assets 上传、D1 Migration、R2/KV/Queues/路由创建的准确 API 端点、权限名称与回滚能力。
-- 部署失败时新增资源的幂等清理边界与版本回滚操作。
-- 向导托管域名/Cloudflare Access 策略；是否仅在首次初始化为独立静态站点。
-- 一次性 Token 最小权限组合、默认 TTL 与撤销提示；Secret 输入项是否包含 AI Provider Key 或建议后续在已认证工作台/Worker Secret 设置。
-- 浏览器扩展/剪贴板/XSS 对内存 Token 的残余风险与 CSP 最终策略。
-
-## 9. Windows 独立部署器阶段 2：Release 流水线与下载校验（2026-12-18）
+## 7. Windows 独立部署器阶段 2：Release 流水线与下载校验（2026-12-18）
 
 - 工作流：新增 `.github/workflows/release.yml`，仅 Windows（`windows-latest`），触发 `push.tags: ["v*"]`，限制 `github.repository == 'Tomori77/AI-Workbench'`；仅使用 `GITHUB_TOKEN`；固定 Node `24.18.1`、pnpm `10.16.1`。校验 tag 为稳定 `vX.Y.Z` 且与根 `package.json` 版本一致，构建 workspace、Wrangler dry-run Worker、SEA `deploy-wizard.exe`，生成并上传 `deploy-manifest.json`、`checksums.txt`、`personal-ai-os-<version>-bundle.zip`、`deploy-wizard.exe`；`gh release create --verify-tag --draft=false --prerelease=false` 只创建正式稳定 Release。未实际推送 tag/触发 GitHub Actions 运行。
 - 代码：`apps/deploy-wizard/src/release/`（`errors/types/paths/manifest/checksums/zip/artifact/github-release/release-builder/build-cli`），`package.json` 增加 `release:build`。

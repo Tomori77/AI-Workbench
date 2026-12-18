@@ -1,6 +1,6 @@
 # Cloudflare 轻量核心架构（V0.1 设计）
 
-> 状态（2026-12-18，阶段 3.4 更新）：**阶段 1 本地骨架已实现**（Worker 入口 + Static Assets + D1 最小适配器/独立迁移）；**阶段 2 工作台密码登录、D1 Session、登录限流、API 默认拒绝认证与前端登录/退出已实现**，已在本地 `wrangler dev --local`/workerd 与真实浏览器验证；**阶段 3.1 已修复 `@ai-os/ai` Workers 兼容（Web Crypto `randomUUID`、`@ai-os/core/runtime`）并在 Worker/Node 组合根按配置条件注册 AI 模块**（未配置/无效配置跳过 AI 模块且不影响启动与健康 200）；**阶段 3.2 已实现受 Session 保护的 AI `providers`/`models`/`chat`（普通与 SSE）服务端 API**；**阶段 3.3 已实现 `@ai-os/api-client` 的 AI 方法与独立 SSE Parser（离线 mock 测试）**；**阶段 3.4 已实现工作台 AI 对话前端（Provider/模型选择与刷新、流式对话、停止生成、错误/Session 失效处理、安全文本/代码块展示，仅页面内存保存）及收尾修复**（本地单元/组件测试与本地 mock Provider 浏览器验证，不调用真实 DeepSeek API）；**未线上部署、未连接真实 Cloudflare 账号/未使用 Cloudflare API Token**。聊天历史/持久化、AI Provider API Key 加密管理、R2、节点协议与控制面、一次性部署向导、页面工具（Page Tools）与真实 DeepSeek/线上 Free CPU 验证仍未实现/未验证。
+> 状态（2026-12-18，阶段 B 部署执行器更新）：**阶段 1 本地骨架已实现**（Worker 入口 + Static Assets + D1 最小适配器/独立迁移）；**阶段 2 工作台密码登录、D1 Session、登录限流、API 默认拒绝认证与前端登录/退出已实现**，已在本地 `wrangler dev --local`/workerd 与真实浏览器验证；**阶段 3.1 已修复 `@ai-os/ai` Workers 兼容（Web Crypto `randomUUID`、`@ai-os/core/runtime`）并在 Worker/Node 组合根按配置条件注册 AI 模块**（未配置/无效配置跳过 AI 模块且不影响启动与健康 200）；**阶段 3.2 已实现受 Session 保护的 AI `providers`/`models`/`chat`（普通与 SSE）服务端 API**；**阶段 3.3 已实现 `@ai-os/api-client` 的 AI 方法与独立 SSE Parser（离线 mock 测试）**；**阶段 3.4 已实现工作台 AI 对话前端（Provider/模型选择与刷新、流式对话、停止生成、错误/Session 失效处理、安全文本/代码块展示，仅页面内存保存）及收尾修复**（本地单元/组件测试与本地 mock Provider 浏览器验证，不调用真实 DeepSeek API）；**部署向导阶段 B 已实现 `apps/deploy-wizard` 本地一次性部署执行器（仅监听 `127.0.0.1`、固定 Cloudflare API/Wrangler/线上验证端口、显式确认与 Mock 适配器测试），阶段 C 已实现独立静态向导 UI（本地服务同源提供页面/CSS/JS、严格 CSP、无第三方资源/浏览器存储、表单/预检/审批确认/进度结果/取消与敏感输入清理，jsdom/fake 与本地服务测试）**；**未线上部署、未连接真实 Cloudflare 账号/未使用 Cloudflare API Token**。聊天历史/持久化、AI Provider API Key 加密管理、R2、节点协议与控制面、部署向导真实账号/线上验证、页面工具（Page Tools）与真实 DeepSeek/线上 Free CPU 验证仍未实现/未验证。
 >
 > 说明：文件路径保留 `cloudflare-only.md` 以兼容已有链接；当前总体架构不是“整个项目只能部署在 Cloudflare”，而是 **Cloudflare 轻量核心工作台 + 可选、可替换、可迁移的增强服务器节点**。轻量核心本身仍可完全在 Cloudflare 上运行，不依赖服务器。
 
@@ -131,7 +131,7 @@ Cloudflare Workers + Hono（轻量核心 API）
 - **认证与密钥**：阶段 2 已实现 `WORKBENCH_PASSWORD_HASH`（Workers Secret，**PBKDF2-HMAC-SHA256，默认 10,000 次迭代**；本地 workerd 实测 100k 迭代使登录约增加 38ms，可能超过 Free 10ms CPU 预算，10k 增加约 4–6ms）、D1 `auth_sessions`（只存 token 哈希/过期/撤销/`credential_version`）与 `auth_login_limits`、`__Host-ai_os_session` Cookie（HttpOnly/Secure/SameSite=Lax/Path=/）、登录限流、全业务 API 默认 Session 校验、密码 Secret 更新后旧 Session 失效；Node 开发态使用内存存储。AI Provider Key 加密主密钥/密文/脱敏/撤销与节点共享密钥仍为后续设计（见 `workbench-auth.md`），未实现；阶段 3.1 仅支持部署级 `DEEPSEEK_API_KEY` 注入（Worker Secret/Node env），未引入 D1 加密密钥管理。
 - **MCP**：HTTP Client/Server 在轻量核心；stdio 在增强节点 `mcp.stdio` 能力；请求级无状态、取消通过 `request.signal`，不依赖 isolate 生命周期。见 `mcp-v0.1.md`。
 - **页面工具**：D1 存元数据/权限/版本，R2 存 HTML/静态资源，独立来源 Worker 受控提供资源并设置 CSP/安全头；浏览器 `sandbox="allow-scripts"`（无 `allow-same-origin`）隔离运行；默认无桥接/无网络，受限 `postMessage` 能力需后端授权，外部 URL 不代理。页面工具不是 Native Tools，基本页面工具不需要增强节点。见 `page-tools.md`（设计未实现）。
-- **部署向导**：一次性独立静态页面，不保存 Token/Account ID/历史；日常更新用 Workers Builds + Git；Token 不进入工作台 Worker。见 `deployment-wizard.md`。
+- **部署向导**：已确认采用独立静态向导页 + 仅监听 `127.0.0.1` 的一次性本地执行器；阶段 B 本地执行器与阶段 C 独立静态 UI 已实现并经 Mock/jsdom/fake 与本地服务测试（不保存 Token/Account ID/历史，不进入工作台 Worker，固定 Cloudflare API/Wrangler 操作、显式确认与失败停止；页面严格 CSP、无第三方资源/浏览器存储）；真实账号/线上验证未执行，日常更新用 Workers Builds + Git。见 `deployment-wizard.md`。
 
 ## 8. 现有代码兼容性核对（阶段 1–3.4 本地实现后状态）
 

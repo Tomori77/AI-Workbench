@@ -2,7 +2,7 @@
 
 个人 AI 工作台（Personal AI OS）— 采用模块化单体（Modular Monolith）架构，所有业务功能基于 Core Framework 扩展。
 
-> **当前阶段：V0.1 基础工程 + Core V0.1/V0.2 + AI Provider V0.1 + Tool Registry V0.1 + Cloudflare 轻量核心阶段 1（Worker/Static Assets/D1 本地骨架）+ 阶段 2（工作台密码登录与 Session）+ 阶段 3.1（AI 模块 Workers 兼容与条件注册）+ 阶段 3.2（AI API 与 SSE 服务端）+ 阶段 3.3（API Client 与 SSE Parser）+ 阶段 3.4（AI 对话前端及收尾修复）均已实现并完成本地验证**。Core 模块系统与 API 生命周期已接入；AI Provider 与 Tool Registry 已在能力包实现；**工作台密码登录、D1 Session、登录限流、默认拒绝认证中间件、前端登录/退出、受 Session 保护的 AI providers/models/chat（普通与 SSE）、`@ai-os/api-client` 的 AI 方法与独立 SSE Parser，以及工作台内 AI 对话页面（Provider/模型选择、流式输出、停止生成、安全文本/代码块展示、仅页面内存保存）均已实现**。所有验证仅限本地单元/组件测试、本地 `wrangler dev --local`/workerd、Node mock 及本地 mock Provider 浏览器验证，**未调用真实 DeepSeek API、未连接真实 Cloudflare 账号、未使用 Cloudflare API Token、未执行线上部署**；业务模块（`modules/*` 仍仅元数据）、聊天历史/持久化、AI Provider API Key 加密管理、R2、Page Tools、增强节点与一次性部署向导尚未实现。
+> **当前阶段：V0.1 基础工程 + Core V0.1/V0.2 + AI Provider V0.1 + Tool Registry V0.1 + Cloudflare 轻量核心阶段 1（Worker/Static Assets/D1 本地骨架）+ 阶段 2（工作台密码登录与 Session）+ 阶段 3.1（AI 模块 Workers 兼容与条件注册）+ 阶段 3.2（AI API 与 SSE 服务端）+ 阶段 3.3（API Client 与 SSE Parser）+ 阶段 3.4（AI 对话前端及收尾修复）+ 部署向导阶段 B（本地一次性部署执行器及 Mock 适配器）+ 部署向导阶段 C（独立静态向导 UI，jsdom/fake 与本地服务测试）均已实现并完成本地/Mock 验证**。Core 模块系统与 API 生命周期已接入；AI Provider 与 Tool Registry 已在能力包实现；**工作台密码登录、D1 Session、登录限流、默认拒绝认证中间件、前端登录/退出、受 Session 保护的 AI providers/models/chat（普通与 SSE）、`@ai-os/api-client` 的 AI 方法与独立 SSE Parser，以及工作台内 AI 对话页面（Provider/模型选择、流式输出、停止生成、安全文本/代码块展示、仅页面内存保存）均已实现**。部署向导在 `apps/deploy-wizard` 实现仅监听 `127.0.0.1` 的本地一次性执行器、固定 Cloudflare API/Wrangler/线上验证端口、独立静态向导 UI（预检、审批确认、进度/结果、取消、敏感输入清理）与 Mock/本地测试。所有验证仅限本地单元/组件测试、本地 `wrangler dev --local`/workerd、Node mock、jsdom/fake 及本地 mock Provider 浏览器验证，**未调用真实 DeepSeek API、未连接真实 Cloudflare 账号、未使用 Cloudflare API Token、未执行线上部署**；业务模块（`modules/*` 仍仅元数据）、聊天历史/持久化、AI Provider API Key 加密管理、R2、Page Tools、增强节点与部署向导真实账号/线上验证尚未实现。
 
 ## 技术栈
 
@@ -13,7 +13,7 @@
 | 后端         | Hono 5（Node.js 本地开发入口 + Cloudflare Workers 独立入口；阶段 1–3.4 本地已实现，线上未部署）                                                                                                                                          |
 | 数据库       | 轻量核心：Cloudflare D1 + R2 为主（阶段 1 已实现 D1 适配器/本地迁移；阶段 2 新增 `auth_sessions`/`auth_login_limits` 迁移；R2、KV、Vectorize 未实现）；本地开发：PostgreSQL 17 + pgvector（Drizzle + `pg`；Node 开发态认证使用内存存储） |
 | 工程化       | pnpm workspace + Turborepo、ESLint 9 flat config、Prettier、Vitest、Wrangler（本地 dev/dry-run）                                                                                                                                         |
-| 后续阶段接入 | AI Provider 密钥安全、MCP TypeScript SDK、可移植增强节点（Docker Compose）、Cloudflare Workers Builds / 一次性部署向导                                                                                                                   |
+| 后续阶段接入 | AI Provider 密钥安全、MCP TypeScript SDK、可移植增强节点（Docker Compose）、Cloudflare Workers Builds / 部署向导真实账号与线上验证（阶段 B 执行器与阶段 C 静态 UI 已实现）                                                               |
 
 ## 目录结构
 
@@ -21,6 +21,7 @@
 apps/
   web/          React + Vite 前端（登录页 + 系统状态页 + AI 对话页）
   api/          Hono API 服务（/api/v1；Node 本地入口 + Cloudflare Worker 入口）
+  deploy-wizard/ 一次性本地部署向导（阶段 B 执行器 + 阶段 C 独立静态 UI：127.0.0.1 本地 HTTP、固定 Cloudflare/Wrangler/验证端口；无真实账号/线上部署）
   worker/       后台任务进程骨架（任务引擎后续接入）
   mcp-server/   MCP Server（stdio 最小骨架，未注册工具）
 packages/
@@ -48,7 +49,7 @@ docs/
 wrangler.jsonc  Cloudflare Worker、Static Assets 与本地 D1 配置（阶段 1）
 ```
 
-> **总体架构**：**Cloudflare 轻量核心工作台 + 可选、可替换、可迁移的服务器增强节点**。前端始终部署在 Cloudflare；认证、收藏夹、文件、基础工具、HTML 页面工具（隔离 iframe 容器，非 Native Tools）、AI（用户自己的第三方 Provider Key，不使用 Cloudflare AI）、MCP HTTP 与轻量定时任务均可完全在 Cloudflare 独立运行，不依赖 VPS/4C4G/Node 常驻进程/PostgreSQL 守护进程；增强节点只承载复杂 Agent、浏览器自动化、MCP stdio、长任务、大规模处理等能力，离线不影响轻量核心。当前可运行代码包含 Node.js + 本地 PostgreSQL 开发流程，以及**仅在本地验证的 Cloudflare 轻量核心：Worker + Static Assets + D1 + 密码认证/Session + AI API/SSE + API Client + 前端 AI 对话页面**；认证与 AI API/SSE 经本地 workerd/Node mock 验证，前端 AI 对话经本地 mock Provider 浏览器验证，未调用真实 DeepSeek API、未连接真实 Cloudflare 账号、未执行线上部署；聊天历史/持久化、AI Provider API Key 加密管理、R2、页面工具、增强节点与一次性部署向导等仍未实现。详见 [Cloudflare 轻量核心架构](docs/architecture/cloudflare-only.md)、[HTML 页面工具设计](docs/architecture/page-tools.md)、[增强节点架构](docs/architecture/enhancement-nodes.md)、[认证与密钥安全](docs/architecture/workbench-auth.md)、[一次性静态部署向导](docs/architecture/deployment-wizard.md)。
+> **总体架构**：**Cloudflare 轻量核心工作台 + 可选、可替换、可迁移的服务器增强节点**。前端始终部署在 Cloudflare；认证、收藏夹、文件、基础工具、HTML 页面工具（隔离 iframe 容器，非 Native Tools）、AI（用户自己的第三方 Provider Key，不使用 Cloudflare AI）、MCP HTTP 与轻量定时任务均可完全在 Cloudflare 独立运行，不依赖 VPS/4C4G/Node 常驻进程/PostgreSQL 守护进程；增强节点只承载复杂 Agent、浏览器自动化、MCP stdio、长任务、大规模处理等能力，离线不影响轻量核心。当前可运行代码包含 Node.js + 本地 PostgreSQL 开发流程，以及**仅在本地验证的 Cloudflare 轻量核心：Worker + Static Assets + D1 + 密码认证/Session + AI API/SSE + API Client + 前端 AI 对话页面**；另有**已用 Mock 验证的部署向导阶段 B 本地一次性执行器**（无 UI、无真实账号/线上部署）；认证与 AI API/SSE 经本地 workerd/Node mock 验证，前端 AI 对话经本地 mock Provider 浏览器验证，未调用真实 DeepSeek API、未连接真实 Cloudflare 账号、未执行线上部署；聊天历史/持久化、AI Provider API Key 加密管理、R2、页面工具、增强节点、部署向导 UI 与真实账号验证等仍未实现。详见 [Cloudflare 轻量核心架构](docs/architecture/cloudflare-only.md)、[HTML 页面工具设计](docs/architecture/page-tools.md)、[增强节点架构](docs/architecture/enhancement-nodes.md)、[认证与密钥安全](docs/architecture/workbench-auth.md)、[一次性静态部署向导](docs/architecture/deployment-wizard.md)。
 
 ## 环境要求
 
@@ -98,7 +99,7 @@ pnpm dev:web   # 仅 Web（自动先构建依赖包）
 
 ## Cloudflare 轻量核心本地骨架（阶段 1 + 阶段 2 认证 + 阶段 3.2 AI API + 阶段 3.3 API Client/SSE + 阶段 3.4 前端 AI 对话）
 
-阶段 1 建立 Worker/Static Assets/D1 骨架；阶段 2 在其上实现工作台密码登录与 Session；阶段 3.1/3.2 完成 AI 模块 Workers 兼容、条件注册与受 Session 保护的 AI providers/models/chat（普通与 SSE）服务端 API；阶段 3.3 完成 `@ai-os/api-client` 的 AI 方法与独立 SSE 解析器；阶段 3.4 在工作台 Web 前端接入 AI 对话页面（Provider/模型选择、流式输出、停止生成、安全文本/代码块展示与错误处理，对话仅保存在页面内存），并完成收尾修复。**聊天历史/持久化、AI Provider API Key 加密管理、R2、Page Tools、增强节点与一次性部署向导尚未实现**；原有 Node.js + PostgreSQL 开发流程保留：
+阶段 1 建立 Worker/Static Assets/D1 骨架；阶段 2 在其上实现工作台密码登录与 Session；阶段 3.1/3.2 完成 AI 模块 Workers 兼容、条件注册与受 Session 保护的 AI providers/models/chat（普通与 SSE）服务端 API；阶段 3.3 完成 `@ai-os/api-client` 的 AI 方法与独立 SSE 解析器；阶段 3.4 在工作台 Web 前端接入 AI 对话页面（Provider/模型选择、流式输出、停止生成、安全文本/代码块展示与错误处理，对话仅保存在页面内存），并完成收尾修复；部署向导阶段 B 实现 `apps/deploy-wizard` 本地一次性执行器，阶段 C 接入独立静态向导 UI（仅 `127.0.0.1` 本地服务、严格 CSP、密码输入、预检计划与同名资源审批确认、进度/结果、失败阶段映射、取消与敏感输入清理，jsdom/fake 与本地服务测试）。**聊天历史/持久化、AI Provider API Key 加密管理、R2、Page Tools、增强节点、部署向导真实账号/线上验证尚未实现**；原有 Node.js + PostgreSQL 开发流程保留：
 
 - **Worker 入口**：`apps/api/src/worker.ts` 标准 `fetch` 导出，复用 `createApp()` 与 Core `ModuleRegistry`；显式映射字符串配置，每 isolate 初始化一次，并发请求共享初始化 Promise；初始化失败返回 503 JSON envelope 并允许后续请求重试。阶段 3.1 起模块 env 白名单包含 AI 配置字段（`DEEPSEEK_API_KEY`/`DEEPSEEK_MODELS`/`DEEPSEEK_BASE_URL`/`AI_REQUEST_TIMEOUT_MS`/`AI_STREAM_IDLE_TIMEOUT_MS`/`AI_MAX_RETRIES`），仍排除 `WORKBENCH_PASSWORD_HASH` 与 D1 `DB` 绑定；仅配置完整有效时注册 AI 模块，未配置/无效配置跳过注册且健康检查保持 200。
 - **认证（阶段 2）**：`POST /api/v1/auth/login`、`GET /api/v1/auth/session`、`POST /api/v1/auth/logout`；`WORKBENCH_PASSWORD_HASH` 通过 Workers Secret（本地 `.dev.vars`）注入；Worker 使用 D1 存储 Session（仅存 token 哈希）与登录限流；Cookie 为 `__Host-ai_os_session`（`HttpOnly`、`Secure`、`SameSite=Lax`、`Path=/`、`Max-Age`，无 `Domain`）；除健康检查与登录相关接口外的 `/api/v1/*` 默认要求有效 Session，未认证返回 401 envelope。
@@ -207,7 +208,7 @@ Cloudflare Worker 本地变量通过 `wrangler.jsonc` 的 `vars` 或 `.dev.vars`
 ## 当前阶段明确未包含
 
 - Cloudflare 线上部署、真实账号/域名绑定与 Workers Builds 自动部署配置（目前仅完成本地 Worker/Static Assets/D1/密码认证/AI API 与前端 AI 对话的本地 mock 验证）
-- 一次性静态部署向导（仅设计文档）
+- 一次性部署向导：阶段 B 本地执行器与阶段 C 独立静态 UI 已实现（Mock/jsdom 与本地服务验证），真实账号/线上验证未执行
 - AI Provider 密钥加密管理、多 Provider 密钥存储与节点安全传递（设计见 `docs/architecture/workbench-auth.md`；当前认证仅覆盖工作台登录密码与会话）
 - 增强节点管理协议、节点注册系统与可移植 Docker Compose 部署包（仅设计文档，尚未实现）
 - HTML 页面工具（Page Tools）管理/存储/独立来源 iframe 沙箱/受限 Bridge/前端工具中心（仅设计文档 `docs/architecture/page-tools.md`，尚未实现；不是 Native Tools）

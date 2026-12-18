@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deploy-wizard-access-token" content="__DEPLOY_WIZARD_ACCESS_TOKEN__" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Personal AI OS · 部署向导</title>
+    <link rel="stylesheet" href="/ui/styles.css" />
+    <script type="module" src="/ui/main.js"></script>
+  </head>
+  <body>
+    <main class="wizard-shell">
+      <header class="wizard-header">
+        <div class="heading-row">
+          <p class="eyebrow">Personal AI OS</p>
+          <span class="local-badge">仅限 127.0.0.1 本地</span>
+        </div>
+        <h1>Cloudflare 一键部署与更新向导</h1>
+        <p class="lede">
+          通过本地一次性执行器完成预检、确认与部署/更新。Cloudflare
+          凭证只在本次流程的本地进程内存中使用， 不会写入浏览器存储、URL 或部署历史。
+        </p>
+      </header>
+
+      <div id="alert" class="alert" role="alert" hidden></div>
+
+      <section id="form-section" class="panel" aria-labelledby="form-title">
+        <div class="section-head">
+          <span class="step-index" aria-hidden="true">01</span>
+          <div>
+            <h2 id="form-title">填写部署信息</h2>
+            <p class="section-note">
+              先执行只读预检；将自动检测同名 Worker 与 D1
+              数据库，用于首次部署或更新现有项目。预检不会创建或修改 Cloudflare 资源。
+            </p>
+          </div>
+        </div>
+
+        <form id="deploy-form" novalidate autocomplete="off">
+          <div class="field">
+            <label for="account-id">Cloudflare Account ID</label>
+            <input
+              id="account-id"
+              name="accountId"
+              type="text"
+              inputmode="text"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="128"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="api-token">Cloudflare API Token</label>
+            <input
+              id="api-token"
+              name="apiToken"
+              type="password"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              required
+            />
+            <p class="hint">
+              使用最小权限 API Token（Workers Scripts Edit、D1 Edit、账户只读），不使用 Global API
+              Key。 部署完成后请立即到 Cloudflare Dashboard 撤销该 Token。
+            </p>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label for="workbench-password">工作台密码</label>
+              <input
+                id="workbench-password"
+                name="workbenchPassword"
+                type="password"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                required
+              />
+            </div>
+            <div class="field">
+              <label for="workbench-password-confirm">确认工作台密码</label>
+              <input
+                id="workbench-password-confirm"
+                name="workbenchPasswordConfirm"
+                type="password"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                required
+              />
+            </div>
+          </div>
+
+          <p class="hint">AI 服务配置不在部署页设置，部署后请登录工作台自行填写。</p>
+
+          <div class="form-actions">
+            <button id="plan-button" class="btn btn-primary" type="submit">
+              开始预检并生成计划
+            </button>
+            <button id="clear-form-button" class="btn btn-ghost" type="button">清空输入</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="plan-section" class="panel" aria-labelledby="plan-title" hidden>
+        <div class="section-head">
+          <span class="step-index" aria-hidden="true">02</span>
+          <div>
+            <h2 id="plan-title">确认部署 / 更新计划</h2>
+            <p class="section-note">
+              请核对以下资源与风险；检测到同名资源时需要逐项审批，确认前不会执行任何写操作。
+            </p>
+          </div>
+        </div>
+
+        <div class="metadata-grid">
+          <div class="metadata-item">
+            <span class="metadata-label">工作台访问来源</span>
+            <span id="plan-origin" class="metadata-value mono"></span>
+          </div>
+          <div class="metadata-item">
+            <span class="metadata-label">Worker</span>
+            <span id="plan-worker" class="metadata-value"></span>
+          </div>
+          <div class="metadata-item">
+            <span class="metadata-label">D1 数据库</span>
+            <span id="plan-database" class="metadata-value"></span>
+          </div>
+          <div class="metadata-item">
+            <span class="metadata-label">将配置的 Secrets</span>
+            <span id="plan-secrets" class="metadata-value"></span>
+          </div>
+          <div class="metadata-item">
+            <span class="metadata-label">D1 迁移文件</span>
+            <span id="plan-migrations" class="metadata-value"></span>
+          </div>
+        </div>
+
+        <div id="plan-warnings-block" class="notice-box notice-box-warn" hidden>
+          <h3>风险与说明</h3>
+          <ul id="plan-warnings" class="bullet-list"></ul>
+        </div>
+
+        <div id="plan-approvals-block" class="notice-box notice-box-strong" hidden>
+          <h3>同名资源处理确认</h3>
+          <p class="hint">检测到已存在的同名资源。未经明确确认不会复用或更新现有资源。</p>
+          <div id="plan-approvals" class="approval-list"></div>
+        </div>
+
+        <div class="confirm-box">
+          <label class="checkbox-label">
+            <input id="confirm-plan" type="checkbox" />
+            <span>我已核对部署计划，并明确确认执行本次部署或更新。</span>
+          </label>
+        </div>
+
+        <div class="form-actions">
+          <button id="deploy-button" class="btn btn-primary" type="button" disabled>
+            确认并执行部署或更新
+          </button>
+          <button id="cancel-plan-button" class="btn btn-ghost" type="button">取消并清空</button>
+        </div>
+      </section>
+
+      <section id="progress-section" class="panel" aria-labelledby="progress-title" hidden>
+        <div class="section-head">
+          <span class="step-index" aria-hidden="true">03</span>
+          <div>
+            <h2 id="progress-title">部署进度</h2>
+            <p id="progress-status" class="section-note" role="status" aria-live="polite">
+              准备执行部署…
+            </p>
+          </div>
+        </div>
+        <ol id="progress-steps" class="progress-steps">
+          <li data-step="build" data-state="pending">
+            <span class="step-dot" aria-hidden="true"></span>
+            <span class="progress-step-text">
+              <strong>构建工作区</strong>
+              <span>本地构建前端与 Worker 依赖</span>
+            </span>
+            <span class="step-state">等待</span>
+          </li>
+          <li data-step="database" data-state="pending">
+            <span class="step-dot" aria-hidden="true"></span>
+            <span class="progress-step-text">
+              <strong>准备 D1 数据库</strong>
+              <span>创建新数据库或复用已确认的同名数据库</span>
+            </span>
+            <span class="step-state">等待</span>
+          </li>
+          <li data-step="migrations" data-state="pending">
+            <span class="step-dot" aria-hidden="true"></span>
+            <span class="progress-step-text">
+              <strong>应用远程迁移</strong>
+              <span>执行 D1 Migration</span>
+            </span>
+            <span class="step-state">等待</span>
+          </li>
+          <li data-step="deploy" data-state="pending">
+            <span class="step-dot" aria-hidden="true"></span>
+            <span class="progress-step-text">
+              <strong>部署 Worker 与静态资源</strong>
+              <span>上传 Worker 与 Static Assets</span>
+            </span>
+            <span class="step-state">等待</span>
+          </li>
+          <li data-step="secrets" data-state="pending">
+            <span class="step-dot" aria-hidden="true"></span>
+            <span class="progress-step-text">
+              <strong>配置 Secrets</strong>
+              <span>写入工作台密码哈希与可选 AI Key</span>
+            </span>
+            <span class="step-state">等待</span>
+          </li>
+          <li data-step="verify" data-state="pending">
+            <span class="step-dot" aria-hidden="true"></span>
+            <span class="progress-step-text">
+              <strong>线上验证</strong>
+              <span>检查页面、健康、登录、Session 与可选 AI</span>
+            </span>
+            <span class="step-state">等待</span>
+          </li>
+        </ol>
+      </section>
+
+      <section id="result-section" class="panel" aria-labelledby="result-title" hidden>
+        <div class="section-head">
+          <span class="step-index" aria-hidden="true">04</span>
+          <div>
+            <h2 id="result-title">部署结果</h2>
+            <p id="result-status" class="section-note" role="status" aria-live="polite"></p>
+          </div>
+        </div>
+
+        <div id="result-origin-box" class="origin-box" hidden>
+          <span class="metadata-label">工作台访问地址</span>
+          <a
+            id="result-origin"
+            class="origin-link mono"
+            target="_blank"
+            rel="noopener noreferrer"
+          ></a>
+        </div>
+
+        <p id="result-message" class="result-message"></p>
+        <p id="result-code" class="result-code mono" hidden></p>
+
+        <div id="result-details" class="result-details"></div>
+
+        <div id="revoke-reminder" class="notice-box notice-box-strong">
+          <h3>请立即撤销一次性 Cloudflare API Token</h3>
+          <p class="hint">
+            部署流程已结束，请前往 Cloudflare Dashboard 撤销本次使用的 API Token；
+            后续更新请优先使用 Workers Builds + Git 自动部署，不要在日常工作台保留高权限 Token。
+          </p>
+        </div>
+
+        <div class="form-actions">
+          <button id="clear-state-button" class="btn btn-ghost" type="button">清空页面状态</button>
+        </div>
+      </section>
+
+      <footer class="wizard-footer">
+        <p>
+          本页面不使用 localStorage、sessionStorage、IndexedDB 或持久 Cookie
+          保存凭据。刷新或关闭页面后不会恢复输入。
+        </p>
+        <p>敏感输入仅用于当前本地流程；部署成功、失败或取消后会立即清空。</p>
+        <div class="form-actions">
+          <button id="shutdown-wizard-button" class="btn btn-ghost" type="button">
+            关闭部署器
+          </button>
+        </div>
+      </footer>
+    </main>
+  </body>
+</html>
