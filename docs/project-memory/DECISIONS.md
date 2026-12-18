@@ -137,6 +137,14 @@
 - **Page Tools 安全补充（2026-12-18，本次新增安全设计，未验证）**：明确 iframe `sandbox` 不是网络防火墙，上传工具网络隔离由运行时响应 CSP 实现：默认 `default-src 'none'`、`connect-src 'none'`、`frame-src`/`child-src`/`object-src`/`base-uri`/`form-action 'none'`、仅当前工具来源的脚本/样式/图片/字体/媒体（兼容模式允许内联脚本/样式、严格模式禁止内联、永不 `unsafe-eval`/远程脚本/WebSocket/外部图片字体），`worker-src 'none'`，`frame-ancestors` 仅工作台来源；不依赖 `navigate-to`，自导航残余由父页面监听销毁；ES Modules/字体 CORS、Blob URL、文件选择器限制待验证。启动令牌采路径绑定不透明随机值（≥256-bit）方案（弃用 query 单独/ Fragment/Cookie/Header 为静态资源基线），仅限单工具/不可变版本/实例/路径/TTL（建议 5–15 分钟），D1 存哈希不存明文；每次资源请求校验 D1 状态/版本/权限版本/路径/限额，禁用/删除/权限变更/版本更新立即拒绝；响应 `private, no-store`，不启用缓存绕过撤销。ZIP 校验明确路径穿越/绝对/盘符/重复/Unicode NFC/符号链接/炸弹/压缩比/嵌套/加密/魔数/入口；推荐浏览器辅助解包 + Worker 逐文件重新校验（不信任浏览器），推荐限额待确认；Workers Free 10ms CPU/128MB 下优先 B 方案，不得以放宽校验适配大包；测试计划明确区分单元/集成/真实 workerd/真实浏览器，本阶段全部未执行。详见 `docs/architecture/page-tools.md`。
 - **现有包兼容性结论（仅审查）**：Core/Tools/AI 公共契约保留；Core 仅 `dotenv`/`process.env` Node 接触点，Worker 显式传 env；Tools/AI 仅 `node:crypto.randomUUID` 等少量 Node 依赖、timer 有 unref 保护、活动跟踪/`stop` 仅 isolate 本地；AI 无 Node HTTP/FS、无 Embedding、当前静态模块 env 读 `DEEPSEEK_API_KEY`；Logger pino/Workers 打包、AI SSE/Free CPU、Workers Web Crypto Argon2id/PBKDF2 成本、Drizzle D1 迁移链路、Cloudflare API CORS/资产上传端点均待验证。最小适配候选（未实施）：Worker Logger 适配器、Node-only env 入口拆分、必要时 Web `crypto.randomUUID`、组合根凭据解析适配器。
 
+## Windows 独立部署器阶段 2：Release 流水线与下载校验（2026-12-18，本地实现）
+
+- **固定发布边界**：仅 Windows GitHub Actions（`windows-latest`）；仅正式稳定 Release（`draft=false`、`prerelease=false`、tag `vX.Y.Z`）；固定仓库 `Tomori77/AI-Workbench`，不接受用户提供 repo/download URL；仅 `GITHUB_TOKEN`；校验 tag、commit SHA、Manifest 版本、根 `package.json` 版本一致；产物仅 `deploy-manifest.json`、`checksums.txt`、`personal-ai-os-<version>-bundle.zip`、`deploy-wizard.exe`。
+- **Manifest 多模块**：Worker 以 `modules[]` 记录每个模块的相对路径、Content-Type、大小、SHA-256，并显式记录 `main_module`；不假设单一 `worker.js`；静态资产与迁移同样逐文件记录路径/大小/SHA-256；`runtime` 仅记录绑定名、数据库名、非敏感 vars 与 Secret 名称，不记录任何 Secret 值。
+- **安全解包/校验**：自定义确定性 ZIP（内置 zlib）写入与严格读取；拒绝路径穿越、绝对路径、符号链接、目录、重复路径、加密、多磁盘/ZIP64、本地/中央目录不一致、隐藏数据、超限与校验错误；Artifact 层要求 ZIP 文件集合与 Manifest 精确一致（缺失/多余均拒绝）；校验 Manifest 与 ZIP 的 SHA-256；下载仅 HTTPS 且逐跳检查重定向，只允许 GitHub 官方资产域（`github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`、`github-releases.githubusercontent.com`）。
+- **设计修正（后续阶段约束）**：1) Secret 更新继承必须使用当前正式 Deployment 的实际 Version ID，不得使用默认 `latest`；2) D1 REST API 批量事务原子性未验证，不宣称成立，真实验证留待阶段 3；3) D1 迁移遵循 Expand/Contract，保持旧 Worker 兼容窗口；4) 阶段 2 不实现 Cloudflare 直接部署、D1 migration runner、Worker Versions/Deployments API，不修改 Core/Auth/AI/Tools。
+- **验证与未验证**：部署向导 15 个测试文件/84 项通过（新增 27 项）；typecheck/build/目标 ESLint/Prettier 通过；使用真实 Wrangler dry-run 输出、`apps/web/dist`、迁移与 Stage 1 EXE 运行 CLI 生成并自校验产物。未推送 tag、未触发 GitHub Actions、未发布真实 GitHub Release；Stage 1 人工双击与独立干净虚拟机仍待用户确认。
+
 ## 待确认 / TODO
 
 - 确认本次架构修订作为后续设计与开发方向；确认轻量核心认证/密钥/增强节点/部署向导设计文档。

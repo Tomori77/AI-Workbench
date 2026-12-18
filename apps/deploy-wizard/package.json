@@ -1,0 +1,38 @@
+{
+  "name": "@ai-os/deploy-wizard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "One-shot local Cloudflare deployment executor for the Personal AI OS lightweight core.",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "static"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/cli.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "build:sea": "node scripts/build-sea.mjs",
+    "release:build": "node dist/release/build-cli.js",
+    "verify:sea": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-sea-windows.ps1"
+  },
+  "dependencies": {
+    "@ai-os/auth": "workspace:*",
+    "undici": "^7.29.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jsdom": "^31.3.0",
+    "postject": "1.0.0-alpha.6"
+  }
+}

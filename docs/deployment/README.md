@@ -130,3 +130,9 @@ pnpm format:check
 ```
 
 当前数据库迁移分为两条独立链路：本地/Node PostgreSQL 使用 `pnpm db:migrate`；本地 Cloudflare D1 使用 `pnpm d1:migrate:local`（`wrangler.jsonc` 指向 `packages/database/d1/migrations`）。Worker 入口、Static Assets、D1 适配器/本地迁移、阶段 2 密码登录/Session/限流/前端登录退出、阶段 3.1 AI 模块 Workers 兼容与条件注册、阶段 3.2 AI API/SSE 服务端、阶段 3.3 API Client AI/SSE 解析、阶段 3.4 前端 AI 对话页面已实现并仅在本地验证（workerd、Node mock 冒烟、阶段 2/3.4 真实浏览器；阶段 3.4 使用本地 mock Provider，阶段 3.3 为离线单元测试）；R2、Provider 密钥加密、一次性静态部署向导、页面工具运行时与独立来源、增强节点部署包、聊天历史/持久化、真实 Provider 验证、Workers Builds 配置及线上 Cloudflare 部署均未实现/未执行；实施前需按官方文档重新核对限额、权限与 API 行为。
+
+## 五、Windows 独立部署器发布流水线（阶段 2，未实际触发）
+
+- `.github/workflows/release.yml`：仅 Windows `windows-latest`、`push` 正式稳定 tag `vX.Y.Z`、仓库限定 `Tomori77/AI-Workbench`、仅 `GITHUB_TOKEN`；校验 tag/根版本一致，构建 Worker dry-run、Web 静态资源、迁移、SEA `deploy-wizard.exe`，产出 `deploy-manifest.json`、`checksums.txt`、`personal-ai-os-<version>-bundle.zip`、`deploy-wizard.exe`，通过 `gh release create` 创建 `draft=false`、`prerelease=false` 的正式 Release。
+- 下载/校验实现位于 `apps/deploy-wizard/src/release/`：固定仓库、HTTPS + GitHub 官方资产域逐跳重定向校验、Manifest/ZIP/EXE SHA-256、严格 ZIP 解包（路径穿越/绝对路径/符号链接/重复/缺失/多余/超限拒绝）；Manifest 支持多 Worker 模块并记录 `main_module`；不写入任何 Token/Account ID/密码/哈希/AI Key。
+- 后续设计约束：Secret 更新继承使用当前正式 Deployment 的实际 Version ID（非 `latest`）；D1 REST 批量事务原子性尚未验证（阶段 3 验证）；迁移采用 Expand/Contract；阶段 2 未实现 Cloudflare 直接部署、D1 migration runner、Worker Versions/Deployments API。未实际推送 tag/触发 Actions/发布 Release。
