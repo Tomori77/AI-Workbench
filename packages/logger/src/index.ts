@@ -23,6 +23,8 @@ const REDACT_PATHS = [
   "*.secret",
   "apiKey",
   "*.apiKey",
+  "DEEPSEEK_API_KEY",
+  "*.DEEPSEEK_API_KEY",
   "authorization",
   "*.authorization",
   "req.headers.authorization",

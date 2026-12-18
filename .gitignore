@@ -15,6 +15,12 @@ build/
 # Local-only data (env files, credentials, private notes) — never commit
 local/
 
+# Cloudflare Wrangler local state and local secrets
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
 # Environment files (keep the template)
 .env
 .env.*

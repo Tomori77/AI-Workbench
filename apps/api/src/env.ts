@@ -8,6 +8,7 @@ export const apiEnvSchema = z.object({
   API_HOST: z.string().min(1).default("0.0.0.0"),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   CORS_ORIGINS: z.string().default("http://localhost:5173"),
+  WORKBENCH_PASSWORD_HASH: z.string().optional(),
   DATABASE_URL: z
     .string()
     .min(1, "DATABASE_URL is required")

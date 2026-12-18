@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Personal AI OS API server (Hono + Node.js).",
+  "description": "Personal AI OS API server (Hono + Node.js local entry and Cloudflare Worker entry).",
   "main": "./dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -13,6 +13,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ai-os/ai": "workspace:*",
+    "@ai-os/auth": "workspace:*",
     "@ai-os/core": "workspace:*",
     "@ai-os/database": "workspace:*",
     "@ai-os/logger": "workspace:*",

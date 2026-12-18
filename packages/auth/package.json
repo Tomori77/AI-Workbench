@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Authentication package scaffold (planned: Better Auth integration).",
+  "description": "Workbench password hashing, D1-backed sessions, login rate limiting and auth error contracts.",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -19,6 +19,11 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "hash-password": "tsx scripts/hash-password.ts"
+  },
+  "dependencies": {
+    "@ai-os/database": "workspace:*"
   }
 }

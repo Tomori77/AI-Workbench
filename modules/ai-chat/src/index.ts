@@ -1,4 +1,4 @@
-import { defineModule } from "@ai-os/core";
+import { defineModule } from "@ai-os/core/runtime";
 
 export const aiChatModule = defineModule({
   id: "ai-chat",

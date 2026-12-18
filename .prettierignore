@@ -3,5 +3,8 @@ dist
 coverage
 .turbo
 .zcode
+.wrangler
+.dev.vars
+.dev.vars.*
 pnpm-lock.yaml
 **/drizzle

@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
 import type { Logger } from "@ai-os/logger";
 import { AiError, isAiError } from "./errors.js";
 import type { AiProvider } from "./provider.js";
 import { AiProviderRegistry } from "./registry.js";
 import { computeRetryDelayMs, createDelay } from "./runtime/retry.js";
-import { AttemptGuardAbortError, createAttemptGuard, type AttemptGuard } from "./runtime/stream.js";
+import { AttemptGuardAbortError, createAttemptGuard } from "./runtime/stream.js";
 import { messagesToInputText, normalizeUsage } from "./runtime/usage.js";
 import type {
   AiCallMetadata,
@@ -178,7 +177,8 @@ class AiRuntimeController {
   private readonly retryMaxDelayMs?: number;
   private readonly retryJitterMs?: number;
   private readonly configured: boolean;
-  private readonly stopController = new AbortController();
+  // Workers rejects an AbortSignal created in one request context when accessed from another;
+  // keep only request-scoped AbortControllers (active entries abort their own controller).
   private readonly active = new Set<ActiveEntry>();
   private state: RuntimeState = "idle";
   private stopPromise?: Promise<void>;
@@ -331,7 +331,6 @@ class AiRuntimeController {
 
   private async performStop(startSettled?: Promise<void>): Promise<void> {
     try {
-      this.stopController.abort();
       if (startSettled !== undefined) {
         const delay = createDelay(this.stopTimeoutMs);
         let startupTimedOut = false;
@@ -429,8 +428,8 @@ class AiRuntimeController {
 
     const prepared = this.prepareRequest(request, requestId, startedAt, false);
     const inputText = messagesToInputText(prepared.request.messages);
-    let activeGuard: AttemptGuard | undefined;
-    const tracker = this.trackActive(requestId, "complete", () => activeGuard?.abort());
+    const requestController = new AbortController();
+    const tracker = this.trackActive(requestId, "complete", () => requestController.abort());
     let attempts = 0;
 
     try {
@@ -456,11 +455,10 @@ class AiRuntimeController {
 
         attempts = attempt;
         const guard = createAttemptGuard({
-          signals: [options.signal, this.stopController.signal],
+          signals: [options.signal, requestController.signal],
           firstTimeoutMs: this.timeoutMs,
           idleTimeoutMs: this.timeoutMs,
         });
-        activeGuard = guard;
         guard.armFirst();
 
         try {
@@ -494,6 +492,7 @@ class AiRuntimeController {
               this.retryDelay(attempt, aiError.retryAfterMs),
               options.signal,
               () => metaNow(),
+              requestController.signal,
             );
             continue;
           }
@@ -501,7 +500,6 @@ class AiRuntimeController {
         } finally {
           guard.abort();
           guard.dispose();
-          activeGuard = undefined;
         }
       }
 
@@ -578,7 +576,7 @@ class AiRuntimeController {
 
         attempts = attempt;
         const guard = createAttemptGuard({
-          signals: [options.signal, sessionController.signal, this.stopController.signal],
+          signals: [options.signal, sessionController.signal],
           firstTimeoutMs: this.timeoutMs,
           idleTimeoutMs: this.streamIdleTimeoutMs,
         });
@@ -947,7 +945,7 @@ class AiRuntimeController {
         reject(makeAbortError());
       };
 
-      for (const signal of [callerSignal, this.stopController.signal, extraSignal]) {
+      for (const signal of [callerSignal, extraSignal]) {
         if (signal === undefined) {
           continue;
         }
@@ -974,13 +972,11 @@ class AiRuntimeController {
     if (requestId !== undefined && requestId.trim().length > 0) {
       return requestId;
     }
-    return randomUUID();
+    return globalThis.crypto.randomUUID();
   }
 
   private isStopRequested(): boolean {
-    return (
-      this.state === "stopping" || this.state === "stopped" || this.stopController.signal.aborted
-    );
+    return this.state === "stopping" || this.state === "stopped";
   }
 
   private trackActive(

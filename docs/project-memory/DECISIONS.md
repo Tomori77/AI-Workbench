@@ -4,6 +4,8 @@
 
 ## 已确认决策
 
+> 以下为 V0.1 已实现模块的历史决策（Node.js/本地 PostgreSQL 作为当前开发环境与可选适配器保留）；目标总体架构以 2026-12-18 “用户明确的总体架构方向”及后续确认结果为准。
+
 | 决策                                                                                                                                                                                                                      | 原因 / 约束                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | 采用模块化单体（Modular Monolith），单一部署单元                                                                                                                                                                          | 个人项目优先简单、可维护，避免微服务的运维与分布式复杂度；模块通过 Core 契约隔离。                                        |
@@ -43,8 +45,107 @@
 - Registry 冻结执行快照与 metadata，Descriptor 不暴露 execute；Executor 统一校验/权限/超时/取消并跟踪底层 Promise；`createToolModule()` 通过 `tools.service` 提供并复用有界 `stopToolExecutor()`。
 - 配置映射优先级固定为：直接字段 > `TOOL_*` > `TOOLS_*`，避免环境变量歧义。
 
+## Cloudflare 轻量核心阶段 1（2026-12-18，本地实现）
+
+- **范围**：仅 Worker + Static Assets + D1 最小骨架；不实现登录认证、AI、R2、Page Tools、增强节点；保留 Node.js + PostgreSQL 开发流程；未连接真实 Cloudflare 账号、未使用 API Token、未执行线上部署。
+- **Wrangler**：根目录 `wrangler.jsonc`；`compatibility_date = "2026-01-01"`，**不声明 `nodejs_compat`**；本地使用 `wrangler dev --local`；新增 `wrangler@4.125.0` 为根 devDependency（不新增运行时依赖）；`.wrangler/`、`.dev.vars`、`.dev.vars.*` 忽略，保留 `.dev.vars.example`。
+- **最小打包修复**：实测 `dotenv`（Core barrel）与 PG 驱动（Database barrel）会污染 Worker 构建；新增 `@ai-os/core/runtime` 子路径（不含 env/dotenv）与 `@ai-os/database/d1` 子路径，并让 `app.ts`、Worker 入口与 3 个模块元数据包使用 Core runtime 导入；不修改 Core/AI/Tools 公共接口或 AI/Tools 内部实现；pino 经 Wrangler 浏览器入口在本地 workerd 验证可用，无需替换日志实现。
+- **Worker 生命周期**：每 isolate 初始化一次，并发请求共享初始化 Promise；初始化失败返回 `503` JSON envelope 并重置 Promise 供后续重试；请求级状态不入全局；D1 绑定 `DB` 经 `@ai-os/database/d1` 注入，`checkConnection()` 执行 `SELECT 1`；D1 与 PostgreSQL 迁移目录完全分开，阶段 1 D1 迁移仅占位基线，无业务表。
+- **Static Assets**：`apps/web/dist`，`run_worker_first: ["/api/*"]`、`not_found_handling: "single-page-application"`；未知 `/api/*` 返回 JSON 404；本地 workerd 验证首页/刷新/资源与健康 200/503（含缺少 D1 绑定）。
+- **验证边界**：上述均为本地 `wrangler dev --local` / workerd 或 Node 单元测试结果，不代表线上 Cloudflare 部署验证；下一阶段（密码认证/Session）待用户确认后再开始。
+
+## 阶段 2：工作台密码登录与 Session（2026-12-18，本地实现）
+
+- **范围**：单用户工作台密码登录/Session/登录限流/默认拒绝认证/前端登录退出；不实现注册/多用户/RBAC/refresh token、Provider 密钥加密、R2、Page Tools、节点或部署向导；未连接真实 Cloudflare 账号/未线上部署；未修改 Core/AI/Tools 公共接口。
+- **密码哈希**：使用 Workers 原生 Web Crypto `PBKDF2-HMAC-SHA256`（无 Argon2id WASM）；版本化格式 `pbkdf2-sha256$v=1$i=<iterations>$<saltBase64Url>$<hashBase64Url>`；随机 16 字节 salt、32 字节 hash、恒定时间比较；非法/缺失哈希通用 503。**默认迭代 10,000**：本地 workerd 实测 100k 迭代登录请求约增加 38ms（总约 50ms），可能超过 Workers Free 10ms CPU 预算；10k 增加约 4–6ms（总约 15–20ms 含 D1/HTTP），保守选 10k；格式含迭代次数可后续调整。离线 CLI `pnpm auth:hash-password`（隐藏输入/管道/`--iterations`；重定向用 `pnpm --silent`）；不记录明文密码/哈希。
+- **Session**：32 字节随机 token（base64url），仅通过 `__Host-ai_os_session` Cookie 传递；D1 `auth_sessions` 只存 SHA-256 十六进制 + `id`/`created_at`/`expires_at`/`credential_version`/`revoked_at`；默认 7 天绝对过期（Worker `SESSION_TTL_SECONDS` 可覆盖）；每次请求查 D1（无内存缓存）校验未撤销/未过期/`credential_version` 匹配；无 refresh token/滑动续期/空闲过期/`last_seen_at` 更新；登出写 `revoked_at` 并清 Cookie；Cron 清理待后续。
+- **Cookie**：`__Host-ai_os_session`，`HttpOnly`、`Secure`、`SameSite=Lax`、`Path=/`、`Max-Age=<TTL>`、不设 `Domain`；清除用 `Max-Age=0`；认证响应 `Cache-Control: no-store`；本地真实浏览器验证 HttpOnly（`document.cookie` 为空）且无新增 localStorage/sessionStorage token。当前无独立 CSRF Token/Origin 中间件，依赖 SameSite=Lax + CORS 白名单。
+- **密码轮换**：`credential_version = SHA-256("ai-os:credential-version:v1:" + passwordHash)`；密码 Secret 更新并使新 Worker isolate/重启生效后旧 Session 自动失效；本地验证重启场景。按设计不从 D1 写密码哈希，不提供密码修改 API。
+- **登录限流**：D1 `auth_login_limits`（Node/测试内存）；默认 15 分钟窗口 5 次失败，第 5 次即锁 15 分钟并返回 429 + 整数 `Retry-After`；锁定期间正确密码也 429；成功登录重置；客户端标识（`cf-connecting-ip`，否则 `"local"`）SHA-256 哈希后存储，避免明文 IP。
+- **存储差异**：Worker 使用 `createD1SessionStore`/`createD1LoginLimitStore`（D1 跨 isolate/重启共享）；Node 本地入口 `apps/api/src/index.ts` 使用 `createMemorySessionStore`/`createMemoryLoginLimitStore`（重启丢失，仅开发/测试），保留原 Node + PostgreSQL 流程；Node 未配置哈希时启动仅告警、登录 503。`apps/api/src/env.ts` 新增可选 `WORKBENCH_PASSWORD_HASH`。
+- **API 认证**：`createApp` 新增必需 `auth` 选项；`apps/api/src/app.ts` 对 `/api/v1/*` 默认拒绝，仅精确白名单 `GET /api/v1/system/health`、`POST /api/v1/auth/login`、`GET /api/v1/auth/session`、`POST /api/v1/auth/logout` 与 `OPTIONS` 放行；错误统一 envelope：401 `UNAUTHORIZED`、429 `TOO_MANY_REQUESTS` + `Retry-After`、503 `SERVICE_UNAVAILABLE`；已认证未知 API 仍 JSON 404；hono 错误状态映射补充 429，shared 错误码新增 `TOO_MANY_REQUESTS`；auth 路由与 `no-store`（含 `/auth/session` 401）在 `onError` 统一设置。
+- **安全默认**：未认证未知 `/api/v1/*` 返回 401（默认拒绝优先于 404），避免未认证路由探测；公开白名单精确到 method+path。
+- **D1 迁移**：新增 `packages/database/d1/migrations/0002_auth.sql`（`auth_sessions`、`auth_login_limits`、过期索引），与 PostgreSQL 迁移完全独立；`D1PreparedStatementLike` 扩展 `bind/first/run/all`；不修改历史 `0001_init.sql` 或 PostgreSQL 迁移。
+- **前端与 API client**：Web 新增 `useAuth`（启动/focus/visibilitychange/60 秒检查 `/auth/session`）、`LoginPage`、退出按钮；`App` 按 loading/unauthenticated/authenticated 切换；API client 所有请求 `credentials: "include"` 并新增 `auth.login/session/logout`；不把 token 放 localStorage/sessionStorage/IndexedDB。
+- **验证与边界**：单元/接口测试全仓 276 项通过；本地 workerd（真实 D1）验证登录/错误密码/限流/ Cookie/过期/登出/重启跨 isolate 持久化/密码轮换/默认拒绝；真实浏览器验证登录/错误提示/刷新保持/退出/过期回登录页/HttpOnly/无本地存储 token；Node 入口冒烟通过；**未线上部署、未实测线上 Workers CPU/限额**；已清理 `.dev.vars` 与临时测试 token 文件。未提交 Git，等待用户确认后再进入下一阶段（不自动开始阶段 3）。
+
+## 阶段 3.1：AI 模块 Workers 兼容性修复与接入（2026-12-18，本地实现）
+
+- **范围**：仅处理 AI 模块 Workers 兼容、配置接入与 Worker/Node 组合根条件注册；不实现 AI API 路由、SSE 客户端、前端对话、聊天历史/持久化或 D1 加密 Provider Key；未修改 Core/Tools/Auth/DB 公共接口或 AI Provider 业务实现；未新增第三方依赖；未启用 `nodejs_compat`；未线上部署/未连接真实 Cloudflare 账号。
+- **Workers 兼容**：`packages/ai/src/service.ts` 移除 `node:crypto` 的 `randomUUID`，改用 Web Crypto `globalThis.crypto.randomUUID()`；`packages/ai/src/module.ts` 从 `@ai-os/core` 改为 `@ai-os/core/runtime`，避免 `dotenv` 进入 Worker bundle；`AiService` 公共接口、配置合同与 DeepSeek 逻辑不变。
+- **配置分类**：新增并导出 `inspectAiModuleConfig(env)`（复用现有 `aiModuleConfigSchema`，不复制校验规则）：`configured` 需要有效 `DEEPSEEK_API_KEY` 与至少一个有效模型；缺失字段返回 `unconfigured` 及原因（`missing_api_key`/`missing_models`/`missing_api_key_and_models`）；解析失败返回 `invalid` 且仅暴露字段路径/消息、不返回配置值；供 Worker/Node 组合根在注册前安全分类。
+- **条件注册与预留服务**：禁止将无效配置交给 Core 导致启动失败，也禁止注册未配置 AI 模块导致全局健康 503。Worker 与 Node 组合根仅在 `configured` 时追加 `createAiModule()`；通过现有 `registry.resolve(aiServiceToken, AI_MODULE_ID)` 获取 `AiService`，并传入 `createApp` 的可选 `ai` 预留位（阶段 3.1 不挂载 AI 路由）。未配置记录非敏感 info 状态；无效配置仅记录脱敏 warn（`fields` 路径）；未配置/无效均跳过 AI 模块且不改变基础健康语义；已注册 AI 模块保持自身健康。
+- **Worker env 白名单**：`WorkerEnv`/`toModuleEnv` 增加 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODELS`、`DEEPSEEK_BASE_URL`、`AI_REQUEST_TIMEOUT_MS`、`AI_STREAM_IDLE_TIMEOUT_MS`、`AI_MAX_RETRIES`，同时继续排除 `WORKBENCH_PASSWORD_HASH`、D1 `DB` 与未映射变量；`DEEPSEEK_API_KEY` 仅通过 Worker Secret / 本地 `.dev.vars` 或 Node `local/.env` 提供，不写入 `wrangler.jsonc` 普通 vars、前端、日志、D1。Node 继续使用现有 `.env`/`process.env` 机制。
+- **日志与示例**：`packages/logger` redact 增加 `DEEPSEEK_API_KEY` 与 `*.DEEPSEEK_API_KEY`；业务代码不记录 API Key、完整配置或原始 Provider 错误；`.env.example`/`.dev.vars.example` 增加无真实值的 AI 占位说明。
+- **验证**：`packages/ai` 66 项（含原有 63 项）、全仓 286 项测试/33 文件通过；build 18/18、typecheck 28 任务、lint、format:check 通过；`pnpm worker:dry-run` 成功（969.35 KiB / gzip 164.00 KiB），bundle 无 `node:crypto`/`dotenv`/PG 引用；本地 workerd（真实本地 D1）验证未配置健康 200/无 `ai`、有效配置健康 200/`ai: "ok"`、无效配置健康 200/跳过 AI 且日志仅字段路径；Node 入口三态冒烟通过；未配置/无效日志与构建产物不含测试 Key；`.dev.vars.*` 临时文件与 `.wrangler` 状态已清理。**未线上部署、未实测 Workers Free CPU/SSE；等待确认后再进入阶段 3.2。**
+
+## 阶段 3.2：AI API 与共享契约（2026-12-18，本地实现）
+
+- **范围**：共享 AI 契约、受 Session 保护的 providers/models/chat 路由（普通与 SSE）、错误映射、`createApp` 可选 `AiService` 集成、请求限制与测试；不实现前端 AI 对话、API Client SSE 解析（阶段 3.3）、聊天历史/持久化/DB 迁移、Provider 密钥加密、真实 DeepSeek 验证或线上部署；不改 Core/Tools/Auth/DB 公共接口或 AI Provider 业务逻辑。
+- **共享契约**：`packages/shared/src/ai.ts` 定义 Wire Zod schema（Provider/模型列表、chat 请求、非流式响应、SSE start/delta/usage/done/error）与类型并统一导出；有意不依赖 `@ai-os/ai`（避免 `ai -> core -> shared` 循环依赖），由 `apps/api` 显式转换内部 `AiService` 类型；模型引用统一 `providerId:modelId`；默认限制 50 条消息/单条 16000 字符/合计 64000 字符/请求体 128 KiB，`createAiChatRequestSchema()` 与 `createAiRoutes({ chatLimits })` 保留后续配置化空间。
+- **路由与安全**：`GET /api/v1/ai/providers`、`GET /api/v1/ai/models`、`POST /api/v1/ai/chat` 沿用现有 Session 默认拒绝中间件，公开白名单不变；无 `AiService` 时列表 200 `configured:false`、聊天 503 `SERVICE_UNAVAILABLE`；路由不创建 AiService/Provider；响应只做显式安全投影，不返回密钥/内部配置/Provider 原始响应体/堆栈。
+- **流式与取消**：先拉取首个 `AiStreamEvent` 再决定返回统一 JSON 错误或 `streamSSE`；首事件前失败保持 JSON envelope；`AiService.stream()` 负责 Provider SSE 解析/超时/重试，API 仅映射事件，顺序 `start`→`delta`*→`usage`→`done`；流中错误发 `error` 事件并关闭、不发 `done`；客户端断开停止写入并中止上游迭代器；非流式/首事件前取消返回 499；不使用服务端 `EventSource`。
+- **错误映射**：`AiError` 在 API 适配层映射为现有错误码/envelope，不改枚举：CONFIG/AUTH/TIMEOUT/NETWORK/PROVIDER_UNAVAILABLE/INVALID_RESPONSE→503 SERVICE_UNAVAILABLE，INVALID_REQUEST→400 BAD_REQUEST，RATE_LIMIT→429 TOO_MANY_REQUESTS（仅有限正数 `Retry-After`，向上取整 1–86400s），ABORTED 正常取消，UNKNOWN→500 INTERNAL_ERROR；Provider 401/403 不等同 Session 401；固定安全消息；日志仅 `aiErrorCode`/`apiErrorCode`/`phase`，不记录 `AiError.cause`。
+- **Workers 运行期修复**：本地 workerd 冒烟暴露 `packages/ai/src/service.ts` 的长期 `stopController` 在首个请求上下文创建后被后续请求访问会报跨请求 I/O 错误；移除长期 `AbortController`，改为每请求 `AbortController`（complete 的 requestController/stream 的 sessionController）+ 活动条目取消，保持停止/取消语义与公共接口不变；这是阶段 3.1 兼容修复的遗漏，属于完成阶段 3.2 Worker 验证的必要最小修改。
+- **验证边界**：shared 16 项（AI 6 项）、API 63 项/6 文件（AI 24 项）、AI 66 项，全仓 316 项/35 文件；本地 workerd + mock Provider 和 Node HTTP + mock Provider 冒烟验证登录 Cookie、providers/models、普通/SSE 与无测试 Key 泄漏；**均为本地 mock/fake，不是真实 DeepSeek/真实 Provider 验证；未线上部署、未实测 Workers Free CPU/SSE 线上表现**；等待审查，不自动开始 3.3。
+
+## 阶段 3.3：AI API Client 与 SSE 流式解析（2026-12-18，本地实现）
+
+- **范围**：仅 `packages/api-client` 的 AI 接口封装、独立 SSE Parser、错误/取消处理、测试与文档；不开发前端聊天 UI、不实现聊天历史/数据库表/迁移、不实现 Provider Key 管理、不修改 DeepSeek Provider/API 路由协议/Core/Auth/Tools、不新增依赖、不联网测试、不提交/推送 Git。
+- **Client 接口**：在现有 `ApiClient` 增加 `ai` 分组：`providers(options?)`、`models(options?)`、`chat(request, options?)`、`streamChat(request, options?)`（返回 `AsyncIterable<AiSseEvent>`）；请求/响应类型复用 `packages/shared` 的 `AiProviderListResponse`/`AiModelListResponse`/`AiChatRequest`/`AiChatResponse`/`AiSseEvent` 与 Zod schema，不重复定义数据结构；`chat` 强制 body `stream:false`，`streamChat` 强制 `stream:true`。
+- **复用基础请求**：继续使用现有 `baseUrl` 拼接、`credentials: "include"`、`ApiClientError` 与错误 envelope 解析；AI 方法新增可选 `{ signal?: AbortSignal }` 并透传至 fetch/reader；AI 流式请求不自动重试，避免重复模型费用；不输出/记录 API Key、Cookie、Authorization 或完整请求头。
+- **SSE Parser**：新增 `packages/api-client/src/sse.ts`，与 AI 解耦的通用解析器：`SseParser`/`createSseParser`/`parseSseStream`/`SseParseError`；使用标准 `TextDecoder` 流式解码+最终 flush、`ReadableStream`、`Uint8Array`，无 Node 专属流 API；增量处理任意 chunk 边界（跨 chunk 事件/单 chunk 多事件/CRLF/LF/UTF-8 多字节/空 chunk）、字段 `data/event/id/retry`、注释、多行 data 以 `\n` 连接、空 data、正常 EOF 刷新末尾无空行事件、reader 异常抛 `SseParseError` 且不派发未完成事件；按需拉取，正常/异常/取消/早退均取消 reader 并 `releaseLock()`。
+- **AI 事件协议**：SSE 事件名必须与 data JSON 的 `type` 一致，且通过 shared `aiSseEventSchema` 校验；`start`/`delta`/`usage` 逐事件产出；`error` 转为 `AiStreamApiError`（code/message）；`done` 产出后结束迭代；无 `done` EOF 抛 `AiStreamProtocolError`；非法 JSON/schema/名称不匹配/未知事件均抛 `AiStreamProtocolError`，不静默成功；事件顺序沿用服务端 `start`→`delta`*→`usage`→`done`，不改服务端结构。
+- **错误与取消**：HTTP 非 2xx/响应校验失败复用 `ApiClientError`；SSE 读取/解析 `SseParseError`；AI 协议 `AiStreamProtocolError`；服务端 error 事件 `AiStreamApiError`；fetch/reader 网络失败 `AiStreamInterruptedError`（保留 cause）；主动取消保留 `AbortError`/`signal.reason`，取消后不再向调用者发送事件；Response body 缺失/Content-Type 非 `text/event-stream` 抛明确协议错误；未吞掉 AbortError。
+- **验证与边界**：`packages/api-client` 测试 40 项/3 文件（原 client 7 + SSE 16 + AI 17，mock fetch/可控 ReadableStream，不联网）；全仓 349 项/37 文件通过；build 18/18、typecheck 28 任务、lint、format:check、worker dry-run 通过（991.89 KiB / gzip 168.62 KiB，bundle 无 `node:crypto`/`dotenv`/PG/Node 流 API 污染）。未做真实网络/真实 Provider/前端 UI 验证；等待审查，不自动进入阶段 3.4。
+
+## 阶段 3.4：前端 AI 对话功能（2026-12-18，本地实现）
+
+- **范围**：仅 `apps/web` 前端 AI 对话页面、相关 `useAuth` 会话失效能力、测试与文档；不实现聊天历史/持久化、多会话、消息编辑/重新生成、文件/图片上传、工具调用 UI、MCP/Agent、Provider Key 管理、高级模型参数、完整 Markdown；不修改 `packages/ai`/`apps/api`/`packages/shared`/`packages/api-client` 现有协议或业务实现；不引入路由框架、全局状态库、Markdown 库或其他依赖；不写 localStorage/sessionStorage/IndexedDB；不 commit/push。
+- **工作台导航**：`App.tsx` 增加局部视图状态 `WorkbenchView = "system" | "ai-chat"`，默认 `system`，头部提供“系统状态”/“AI 对话”切换入口，切换时卸载 AI 页面（取消在途请求），刷新回到默认系统页；保留登录门禁、退出按钮与原系统状态页；不引入 router。
+- **会话失效与退出**：`useAuth` 最小增加 `expireSession()` 与认证 epoch：立即置未认证、使在途 Session 检查结果失效、重复调用无副作用；仅真实工作台 HTTP 401（`ApiClientError.status === 401`）触发，Provider 鉴权错误已由服务端映射为 503，SSE `error` 事件的 `UNAUTHORIZED` 不触发工作台退出（经核对服务端协议：Session 中间件在 SSE 建立前返回 HTTP 401，AI 错误映射不产生 Session `UNAUTHORIZED`）。点击退出登录时先将状态置为未认证并卸载工作台/AI 页面（立即取消流与目录请求），再继续原有 logout API；并发退出请求去重，logout 失败时仍保持未认证并在重新登录前暂停自动 Session 检查。
+- **Provider/Model 目录**：`useAiChat` 加载 `apiClient.ai.providers()/models()`，按真实 `providerId` 过滤模型、以模型真实 `ref` 作为请求 `model`、默认首个流式模型、切换 Provider 选该 Provider 首个流式模型、无流式模型禁用发送并提示；刷新保留仍存在的模型否则重选，刷新失败保留旧可用数据与选择，首次加载失败显示安全错误与重试；未配置状态下刷新失败也显示失败信息与重试入口并保留未配置提示；目录切换/刷新在生成中禁用；使用 `AbortController` + 请求序号忽略陈旧响应（含 StrictMode 双 effect），unmount/切换取消目录请求。
+- **上下文与校验**：`lib/ai-chat.ts` 以 `turnId` 配对用户/助手消息，仅纳入用户与助手均存在、助手状态 `completed` 且内容非空白的完整轮次，保持时间顺序并按角色追加新用户消息；排除失败/取消/进行中/空白/孤立消息；复用 shared `aiChatRequestSchema` 与限制（50 条消息、单条 16000 字符、合计 64000 字符、请求体 128 KiB），发送前按实际发送对象 `JSON.stringify` 与 `TextEncoder` 计算 UTF-8 字节数校验 `maxRequestBytes`（不复制常量），超限给出明确中文错误且不发送。
+- **流式与会话**：复用 `apiClient.ai.streamChat(request, { signal })`（请求 `stream: true`），不重复实现 SSE 解析；处理 `start`/`delta`/`usage`/`done`/`error`，按消息 ID 与当前活动请求对象身份更新（`ActiveRun` 对象身份同时保护事件与 `finally` 清理，旧请求不能修改/释放新请求）；历史消息对象引用保持稳定，`ChatMessage` 使用 `React.memo` 且代码围栏解析按内容记忆化，避免每次 delta 重渲染/重解析历史；同步活动锁阻止重复发送；停止时置 `stopRequested`、abort、保留已生成内容并标记 `cancelled`（不转错误、不自动重试、不进入后续上下文），已完成消息不被停止覆盖；生成中可编辑下一草稿但不可发送；unmount/切换/退出取消当前流并忽略后续状态更新；SSE 失败/中断/协议错误保留已生成内容并显示安全中文错误。
+- **安全渲染与输入**：`lib/chat-content.ts` 仅解析纯文本与三反引号围栏代码块（含未闭合围栏安全处理），只通过 React 文本节点渲染，不解析/执行 HTML、不自动链接、不加载图片/外部资源、不使用 `dangerouslySetInnerHTML`；展示消息状态、空回复“模型未返回内容”、错误/停止保留内容、自动滚动但不抢用户向上滚动、代码块横向滚动与长文本换行；输入支持 Enter 发送、Shift+Enter 换行、IME composition 及 `keyCode === 229` 不发送、空白/字符与字节超限提示、生成时显示停止按钮并阻止重复发送；错误提示使用 `role="alert"`，消息/输入具备可访问标签。
+- **验证与边界**：阶段 3.4 与收尾修复新增 Web 61 项测试，Web 合计 69 项/7 文件（`ai-chat` 18、`chat-content` 6、`use-auth` 3、`ai-chat-page` 19、`use-ai-chat` 10、`chat-message-list` 2、`App` 11），全仓 410 项/43 文件通过；build 18/18、typecheck 28 任务、lint、format:check、worker dry-run 通过；本地 Node API + Vite 开发代理 + 本地临时 mock Provider（无真实 Key/Provider）真实浏览器验证登录、默认系统页、导航切换、Provider/Model 选择、真实流式增量与代码块、停止保留内容、中文 IME、生成中切换取消上游、刷新默认视图、会话失效回登录页、无应用浏览器存储与无控制台错误。未做真实 Provider/线上 Cloudflare 验证；等待审查，不自动进入下一阶段。
+
+## 2026-12-18 用户明确的总体架构方向（设计阶段约束）
+
+- **最终形态**：Cloudflare 轻量核心工作台 + 可选、可替换、可迁移的服务器增强节点。不是两套独立系统，不是把整个工作台迁移到服务器；前端始终在 Cloudflare，轻量核心功能始终由 Cloudflare 提供；增强服务器只承载高资源/复杂能力，不托管前端、不复制完整工作台。
+- **轻量核心独立**：没有服务器/没有启用增强功能时，前端、密码认证、配置、收藏夹、文件、基础工具、AI Provider 配置/调用、基础对话、MCP HTTP、基础数据/轻量 Cron 正常可用；节点离线只影响对应增强功能，不能使模块系统启动失败；任务不无限等待。
+- **AI 决策**：不使用 Cloudflare AI/Workers AI 作为默认 Provider；使用用户自己的 DeepSeek/OpenAI 等兼容 Provider API Key，Worker 通过统一 AI Provider 接口转发，费用由用户 Provider 承担；保留 `packages/ai` 公共接口。
+- **可移植增强节点**：Docker Compose 标准部署包、镜像/配置/数据分离、可备份恢复/升级回滚/迁移、不依赖原服务器 IP 或云厂商专有服务；节点共享 Core/Tools/AI/业务模块契约；数据以 Cloudflare 轻量核心为主，节点仅保留必要执行状态/可重建缓存。
+- **能力隔离**：区分 Module / Feature / Runtime Capability / Permission / Node Capability；不把套餐逻辑放进 Core；权限、能力、节点状态在后端执行入口检查，UI 隐藏不是安全边界。
+- **免费额度优先**：以 Cloudflare Free 实用可用为首要目标；不默认引入 Vectorize/DO/Workflows/Queues/Hyperdrive/付费套餐；额度耗尽是降级/限流，不由服务器兜底核心功能；不承诺免费额度无限；AI 费用与 Cloudflare 费用分开。
+- **访问认证**：工作台必须密码认证；密码材料通过 Workers Secrets（`WORKBENCH_PASSWORD_HASH`）配置，不在前端/D1 明文/日志；Session 不依赖进程内存；Cookie HttpOnly/Secure/SameSite；登录限流；全部业务 API 校验 Session；Cloudflare Access 仅作可选外层评估。
+- **一次性静态部署向导**：取代长期部署管理中心；不保存 Token/Account ID/部署历史/状态；不使用 localStorage/IndexedDB/持久 Cookie/URL；不将 Token 写入日志/D1/R2/前端构建产物/普通业务 Worker；Token 只在当前流程内存使用；日常工作台 Worker 不得取得 Cloudflare 管理 Token；后续更新优先 Workers Builds + Git 自动部署；向导不是运行时依赖。
+- **已完成模块保护**：保留 `packages/core`、`packages/tools`、`packages/ai` 公共接口；本次不实施业务代码、不安装依赖、不改 `package.json`、不执行 Migration/commit/push；需要修改已有模块时先报告原因/影响/最小方案。
+- **本次范围**：仅架构审查与文档修订（新增/更新架构、认证、部署向导、增强节点与项目记忆文档），未实现任何登录、节点协议、部署接口或部署控制器。
+
+## 设计提案（待用户确认后实施）
+
+- **轻量核心数据**：D1（SQLite 方言，`batch()` 单事务，无 `BEGIN`/`COMMIT`，单库单线程；Free 单库 500MB/总 5GB）+ R2 为主；KV 仅可丢弃缓存（最终一致）；Vectorize/DO/Workflows/Queues 按需而非默认。增强节点本地 PostgreSQL/Redis 只服务节点自身执行，不被轻量核心查询。
+- **Repository/一致性**：业务模块只依赖 Repository 接口与领域 DTO；D1/PostgreSQL 独立 schema/migration/适配器；不设计过度通用 SQL 抽象；D1 权威记录 + outbox + 幂等确定性 ID + 对账；节点大产物经 R2 临时/任务 key → D1 原子提交结果；无跨存储 ACID；未完成任务租约过期重排。
+- **增强节点协议**：节点用一次性高熵注册令牌 + 本地 Ed25519 密钥对注册（Workers Web Crypto 支持 Ed25519，实际互操作待验证）；请求签名（方法/路径/体哈希/时间戳/nonce）+ 时间戳窗口 + D1 nonce 防重放；管理员确认（建议）后启用；节点主动出站 HTTPS（poll/claim/续租/结果），避免入站端口与固定 IP；心跳/能力声明/能力健康分离；状态 registering/online/degraded/offline/disabled/upgrading；任务 ID + 原子 lease + deadline + 最大尝试 + 幂等键；能力不可用/节点离线快速明确失败，不无限等待。
+- **节点可移植部署**：`enhancement-node/` 包含 docker-compose.yml、.env.example、config/、data/、backups/、scripts/{install,upgrade,backup,restore,migrate}.sh、README.md；镜像/数据/配置分离；部署包/迁移流程文档见 `enhancement-nodes.md`；具体脚本/镜像尚未实现。
+- **认证算法风险与选型**：官方 Web Crypto 支持 PBKDF2/HMAC/AES-GCM/Ed25519/X25519，**不原生支持 Argon2id**；Argon2id WASM/JS 在 Workers Free 10ms CPU/128MB 下可行性待验证；建议 `WORKBENCH_PASSWORD_HASH` 使用可版本化格式，优先验证 Argon2id，若免费层不可行则使用 PBKDF2-HMAC-SHA256（Web Crypto）+ 校准迭代 + 登录限流，不依赖增强节点。Session 采用 D1 不透明 token 哈希、`__Host-` Cookie、绝对/空闲过期、credential_version（密码 Secret 变更自动失效全部 Session）、Session/D1 写节流与登录禁试/锁定；密码修改经部署/Secret 更新，不在 D1 写密码哈希。**阶段 2 已实现：PBKDF2-HMAC-SHA256 默认 10k 迭代、绝对 7 天过期（无空闲/滑动）、D1 Session/限流、credential_version、单用户、Secret 更新；Argon2id 未采用。**
+- **AI Provider 密钥**：单密钥默认可用 Workers Secret（如 `DEEPSEEK_API_KEY`）；应用内多 Provider 管理采用 Workers Secret 主密钥 AES-256-GCM 加密密文存 D1（独立 IV、AAD、key_version），前端掩码/更新/撤销，绝不返回明文/写日志；现有 `packages/ai` 公共接口不改，动态 D1 密钥通过组合根凭据适配器接入（待实现）。节点默认不接收明文密钥：优先经 Cloudflare AI 代理 + 节点/任务短期令牌；或节点自行配置本地独立 Key；禁止把明文 Key 放进普通任务消息/队列/D1。
+- **部署向导执行方式**：优先独立静态页面在浏览器内直接调用 Cloudflare API（Token 仅页面内存；CORS 待验证）；若不可行优先一次性本地 CLI/脚本执行器（Token 不经过 Web 服务器）；独立隔离临时执行 Worker 仅作最后评估且需安全评审；不使用日常工作台 Worker 代持 Token。Token 最小权限（Workers Scripts/D1/R2/可选 KV/Queues/Routes 等，按需）并注意 Cloudflare 权限多为 Account 级、无法确认单资源作用域；建议专用 Account、短期过期、部署后撤销；日常更新用 Workers Builds + Git（Free 3,000 构建分钟/月、1 并发、20 分钟超时、日志保留 90 天；付费非必需）。
+- **MCP V0.1 修订**：统一 MCP 核心；HTTP Client/Server 在 Cloudflare 轻量核心；stdio 仅增强节点 `mcp.stdio`/本地 Node；Client 请求级无状态 Streamable HTTP、无后台重连；Server 每请求无状态 handler、无 Session、V0.1 不引入 Durable Objects；取消通过 `request.signal` → AbortSignal；长任务交增强节点/按需任务机制；SDK v2 workerd 打包/取消细节待验证；未开始阶段 1。
+- **HTML 页面工具（Page Tools）**：支持单 HTML、多文件 HTML 工具包、外部网页 URL；与 Native `packages/tools` 严格分离，页面工具不注册进 `ToolRegistry`/不成为 `ToolExecutor` 对象、不默认暴露 AI/MCP；页面内容运行于独立来源 iframe（`sandbox="allow-scripts"`，默认无 `allow-same-origin`/顶层导航/弹窗/下载等），工作台不直接把不可信 HTML 渲染到主页面；受限 `postMessage` 校验 `event.source`/不透明 origin `"null"` 事实/实例 nonce/协议版本/类型白名单/参数/请求 ID/防重放，不暴露 Session/Cookie/API Key；D1 存元数据/版本/权限、R2 存文件、独立来源运行时 Worker 受控提供资源与 CSP，不用公共 bucket；上传校验类型/大小/路径/ZIP 安全/恶意引用；外部 URL 不代理、不绕过 `X-Frame-Options`/`frame-ancestors`，无法嵌入时由用户在新窗口打开；基本页面工具完全由 Cloudflare 轻量核心 + 浏览器支持，不依赖增强节点；权限纳入五层能力模型并默认拒绝、后端强制、变更即时撤销；前端统一工具中心区分 Native/Page 类型（当前无管理 UI/路由）。详见 `docs/architecture/page-tools.md`。
+- **Page Tools 安全补充（2026-12-18，本次新增安全设计，未验证）**：明确 iframe `sandbox` 不是网络防火墙，上传工具网络隔离由运行时响应 CSP 实现：默认 `default-src 'none'`、`connect-src 'none'`、`frame-src`/`child-src`/`object-src`/`base-uri`/`form-action 'none'`、仅当前工具来源的脚本/样式/图片/字体/媒体（兼容模式允许内联脚本/样式、严格模式禁止内联、永不 `unsafe-eval`/远程脚本/WebSocket/外部图片字体），`worker-src 'none'`，`frame-ancestors` 仅工作台来源；不依赖 `navigate-to`，自导航残余由父页面监听销毁；ES Modules/字体 CORS、Blob URL、文件选择器限制待验证。启动令牌采路径绑定不透明随机值（≥256-bit）方案（弃用 query 单独/ Fragment/Cookie/Header 为静态资源基线），仅限单工具/不可变版本/实例/路径/TTL（建议 5–15 分钟），D1 存哈希不存明文；每次资源请求校验 D1 状态/版本/权限版本/路径/限额，禁用/删除/权限变更/版本更新立即拒绝；响应 `private, no-store`，不启用缓存绕过撤销。ZIP 校验明确路径穿越/绝对/盘符/重复/Unicode NFC/符号链接/炸弹/压缩比/嵌套/加密/魔数/入口；推荐浏览器辅助解包 + Worker 逐文件重新校验（不信任浏览器），推荐限额待确认；Workers Free 10ms CPU/128MB 下优先 B 方案，不得以放宽校验适配大包；测试计划明确区分单元/集成/真实 workerd/真实浏览器，本阶段全部未执行。详见 `docs/architecture/page-tools.md`。
+- **现有包兼容性结论（仅审查）**：Core/Tools/AI 公共契约保留；Core 仅 `dotenv`/`process.env` Node 接触点，Worker 显式传 env；Tools/AI 仅 `node:crypto.randomUUID` 等少量 Node 依赖、timer 有 unref 保护、活动跟踪/`stop` 仅 isolate 本地；AI 无 Node HTTP/FS、无 Embedding、当前静态模块 env 读 `DEEPSEEK_API_KEY`；Logger pino/Workers 打包、AI SSE/Free CPU、Workers Web Crypto Argon2id/PBKDF2 成本、Drizzle D1 迁移链路、Cloudflare API CORS/资产上传端点均待验证。最小适配候选（未实施）：Worker Logger 适配器、Node-only env 入口拆分、必要时 Web `crypto.randomUUID`、组合根凭据解析适配器。
+
 ## 待确认 / TODO
 
-- 生产部署细节（Cloudflare Pages/Tunnel/R2、生产 Docker Compose、密钥管理）。
-- 测试服务器数据库是否启用及 pgvector 方案。
-- 后续阶段优先级：Better Auth、AI Provider 接入 API、Tool Registry 接入 API/AI/MCP、Task Engine、MCP、Bookmarks、Knowledge 等。
+- 确认本次架构修订作为后续设计与开发方向；确认轻量核心认证/密钥/增强节点/部署向导设计文档。
+- 认证后续待确认：阶段 2 已实现单用户/Secret 更新/PBKDF2 10k/7 天绝对过期/`SameSite=Lax` + CORS；仍需确认是否补充独立 CSRF Token/Origin 中间件、空闲过期/滑动续期、Session/限流 Cron 清理、是否启用 Cloudflare Access，以及部署后线上 Workers Free CPU 实测结果。
+- 确认 AI Provider Key 默认只用 Workers Secret 还是启用 D1 加密多 Provider 管理；主密钥轮换方案；节点访问 Provider 走 Cloudflare 代理还是节点本地独立 Key。
+- 确认增强节点协议：Ed25519 签名/canonicalization、管理员确认、心跳/离线阈值、任务领取轮询方式、能力版本、备份加密、R2 传输方案、错误码。
+- 确认部署向导执行方式（浏览器直连 API/本地 CLI/隔离执行器）、可接受的 Token 权限组合与撤销流程；确认 Workers Builds/Git 配置方式。
+- 确认轻量核心额度策略与可选服务启用条件（Queues/Cron/Vectorize/DO/Workflows）；Chromium/浏览器自动化等节点镜像与资源需求；Free 额度实测数据。
+- 确认 HTML 页面工具设计：独立子域名 vs 独立可注册域名；首期 Bridge 能力范围（storage/clipboard/downloads/openExternal）；上传限制/入口与可选 manifest；ZIP 校验路径（Worker 或浏览器辅助解包 + 服务端逐文件校验）；版本保留/回滚与删除策略；外部 URL 限制/回退交互；运行时启动令牌/缓存策略；默认权限与 Feature 开关；页面工具实现独立包/模块和工具中心布局；确认在没有核心认证/D1/R2 基础前不实现页面工具代码。
+- 确认 Page Tools 安全补充决策：CSP 默认模式（兼容内联默认 + 严格可选，或仅严格）、是否未来使用静态 hash（不默认 nonce）；是否接受路径绑定令牌的日志/历史暴露及脱敏方案、是否评估一次性启动交换/受控 CORS 响应头；ZIP 推荐限额与 A/B 方案选择；资源默认 `no-store` 不启用缓存；文件选择器残余风险提示/可信工具范围；测试验收需真实 workerd/真实浏览器后再冻结限制。
+- 确认下一阶段唯一最小实施任务范围（阶段 1 本地骨架与阶段 2 密码登录/Session 已完成本地验证并等待确认；不自动开始阶段 3；后续候选：AI Provider 接入 API 与密钥安全、R2、页面工具、MCP、增强节点、部署向导）。
+- 测试服务器数据库是否启用及 pgvector 方案（当前仅本地 Docker PG 可用）；后续阶段优先级（认证、AI API/Embedding、Tools API/MCP、节点、业务模块等）。

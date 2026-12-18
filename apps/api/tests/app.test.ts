@@ -1,3 +1,9 @@
+import {
+  createAuthService,
+  createMemoryLoginLimitStore,
+  createMemorySessionStore,
+  hashPassword,
+} from "@ai-os/auth";
 import type { ModuleRegistry } from "@ai-os/core";
 import { createLogger } from "@ai-os/logger";
 import { API_BASE_PATH, apiErrorResponseSchema, healthResponseSchema } from "@ai-os/shared";
@@ -5,14 +11,21 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 
 const logger = createLogger({ name: "api-test", level: "silent" });
+const passwordHash = await hashPassword("test-password", { iterations: 1000 });
 
 function buildApp(
   checkConnection: () => Promise<void>,
   registry?: Pick<ModuleRegistry, "checkHealth">,
 ) {
+  const auth = createAuthService({
+    passwordHash,
+    sessionStore: createMemorySessionStore(),
+    loginLimitStore: createMemoryLoginLimitStore(),
+  });
   return createApp({
     logger,
     database: { checkConnection },
+    auth,
     version: "0.1.0-test",
     corsOrigins: ["http://localhost:5173"],
     startedAt: Date.now() - 5_000,
@@ -100,14 +113,14 @@ describe("GET /api/v1/system/health", () => {
 });
 
 describe("error handling", () => {
-  it("returns a unified error envelope for unknown routes", async () => {
+  it("requires authentication for non-public API routes by default", async () => {
     const app = buildApp(async () => undefined);
 
     const response = await app.request("/api/v1/does-not-exist");
 
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(401);
     const body = apiErrorResponseSchema.parse(await response.json());
-    expect(body.error.code).toBe("NOT_FOUND");
+    expect(body.error.code).toBe("UNAUTHORIZED");
   });
 
   it("allows configured CORS origins", async () => {

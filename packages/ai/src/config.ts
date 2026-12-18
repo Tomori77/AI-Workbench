@@ -101,6 +101,55 @@ export const aiModuleConfigSchema = z.object({
 export type AiModuleConfig = z.infer<typeof aiModuleConfigSchema>;
 export type AiModuleConfigInput = z.input<typeof aiModuleConfigSchema>;
 
+export type AiModuleConfigUnconfiguredReason =
+  "missing_api_key" | "missing_models" | "missing_api_key_and_models";
+
+export interface AiModuleConfigIssue {
+  readonly path: string;
+  readonly message: string;
+}
+
+export type AiModuleConfigInspection =
+  | {
+      readonly status: "unconfigured";
+      readonly reason: AiModuleConfigUnconfiguredReason;
+    }
+  | { readonly status: "configured" }
+  | { readonly status: "invalid"; readonly issues: readonly AiModuleConfigIssue[] };
+
+/**
+ * Classify AI configuration with the same rules used by createAiModule().
+ * Invalid config is reported without exposing raw values or config objects.
+ */
+export function inspectAiModuleConfig(
+  env: Record<string, string | undefined>,
+): AiModuleConfigInspection {
+  const parsed = aiModuleConfigSchema.safeParse(env);
+  if (!parsed.success) {
+    return {
+      status: "invalid",
+      issues: parsed.error.issues.map((issue) => ({
+        path: issue.path.length > 0 ? issue.path.map(String).join(".") : "(root)",
+        message: issue.message,
+      })),
+    };
+  }
+
+  const hasApiKey = parsed.data.DEEPSEEK_API_KEY !== undefined;
+  const hasModels = (parsed.data.DEEPSEEK_MODELS?.length ?? 0) > 0;
+
+  if (hasApiKey && hasModels) {
+    return { status: "configured" };
+  }
+  if (!hasApiKey && !hasModels) {
+    return { status: "unconfigured", reason: "missing_api_key_and_models" };
+  }
+  return {
+    status: "unconfigured",
+    reason: hasApiKey ? "missing_models" : "missing_api_key",
+  };
+}
+
 export function parseDeepSeekModels(value: string | undefined): AiModelDefinition[] {
   const result = modelsJsonSchema.safeParse(value);
   if (!result.success) {

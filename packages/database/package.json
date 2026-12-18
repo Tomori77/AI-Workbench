@@ -3,19 +3,25 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Drizzle ORM client, schema entry point and PostgreSQL/pgvector migrations.",
+  "description": "Drizzle ORM client, schema entry point and PostgreSQL/pgvector plus D1 adapters and migrations.",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./d1": {
+      "types": "./dist/d1/client.d.ts",
+      "import": "./dist/d1/client.js",
+      "default": "./dist/d1/client.js"
     }
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "drizzle"
+    "drizzle",
+    "d1"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

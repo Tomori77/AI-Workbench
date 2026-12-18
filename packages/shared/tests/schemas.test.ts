@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { apiErrorResponseSchema, healthResponseSchema } from "../src/index.js";
+import {
+  apiErrorCodeSchema,
+  apiErrorResponseSchema,
+  authSessionResponseSchema,
+  healthResponseSchema,
+  loginRequestSchema,
+  logoutResponseSchema,
+} from "../src/index.js";
 
 const validHealth = {
   status: "ok",
@@ -64,5 +71,25 @@ describe("apiErrorResponseSchema", () => {
       error: { code: "SOMETHING_ELSE", message: "nope" },
     });
     expect(result.success).toBe(false);
+  });
+
+  it("accepts the rate limit error code", () => {
+    expect(apiErrorCodeSchema.parse("TOO_MANY_REQUESTS")).toBe("TOO_MANY_REQUESTS");
+  });
+});
+
+describe("auth schemas", () => {
+  it("validates login requests and auth session/logout responses", () => {
+    expect(loginRequestSchema.parse({ password: "secret" })).toEqual({ password: "secret" });
+    expect(loginRequestSchema.safeParse({ password: "" }).success).toBe(false);
+
+    const session = { authenticated: true, expiresAt: new Date().toISOString() };
+    expect(authSessionResponseSchema.parse(session)).toEqual(session);
+    expect(
+      authSessionResponseSchema.safeParse({ authenticated: true, expiresAt: "bad" }).success,
+    ).toBe(false);
+    expect(logoutResponseSchema.parse({ authenticated: false })).toEqual({
+      authenticated: false,
+    });
   });
 });

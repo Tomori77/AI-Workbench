@@ -21,6 +21,10 @@
     "db:generate": "pnpm --filter @ai-os/database db:generate",
     "db:migrate": "pnpm --filter @ai-os/database db:migrate",
     "db:check": "pnpm --filter @ai-os/database db:check",
+    "auth:hash-password": "pnpm --filter @ai-os/auth hash-password",
+    "worker:dev": "pnpm build && wrangler dev --local",
+    "worker:dry-run": "pnpm build && wrangler deploy --dry-run --outdir .wrangler/dry-run",
+    "d1:migrate:local": "wrangler d1 migrations apply personal-ai-os-db --local",
     "docker:db:up": "docker-compose up -d postgres",
     "docker:db:down": "docker-compose down",
     "docker:db:logs": "docker-compose logs -f postgres"
@@ -37,6 +41,7 @@
     "turbo": "^2.11.17",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.76.0",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "4.125.0"
   }
 }

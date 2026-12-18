@@ -1,5 +1,10 @@
 import { fileURLToPath } from "node:url";
 import {
+  createAuthService,
+  createMemoryLoginLimitStore,
+  createMemorySessionStore,
+} from "@ai-os/auth";
+import {
   createServiceToken,
   loadEnvFile,
   ModuleRegistry,
@@ -10,6 +15,7 @@ import { createLogger } from "@ai-os/logger";
 import { aiChatModule } from "@ai-os/module-ai-chat";
 import { dashboardModule } from "@ai-os/module-dashboard";
 import { settingsModule } from "@ai-os/module-settings";
+import { prepareAiModules, resolveAiService } from "./ai-integration.js";
 import { createApp } from "./app.js";
 import { loadApiEnv, parseCorsOrigins } from "./env.js";
 import { startHttpServer } from "./http-server.js";
@@ -29,6 +35,16 @@ const env = loadApiEnv();
 const logger = createLogger({ name: "api", level: env.LOG_LEVEL });
 const version = readPackageVersion();
 
+if (env.WORKBENCH_PASSWORD_HASH === undefined || env.WORKBENCH_PASSWORD_HASH.trim().length === 0) {
+  logger.warn("WORKBENCH_PASSWORD_HASH is not configured; password login is unavailable");
+}
+// Node local development uses in-memory auth stores; Worker uses D1.
+const auth = createAuthService({
+  passwordHash: env.WORKBENCH_PASSWORD_HASH,
+  sessionStore: createMemorySessionStore(),
+  loginLimitStore: createMemoryLoginLimitStore(),
+});
+
 const database = createDatabaseClient({
   connectionString: env.DATABASE_URL,
   onPoolError: (error) => logger.error({ err: error }, "postgres pool error"),
@@ -44,11 +60,13 @@ try {
   );
 }
 
-const modules: readonly ModuleDefinition<unknown>[] = [
+const baseModules: readonly ModuleDefinition<unknown>[] = [
   dashboardModule,
   aiChatModule,
   settingsModule,
 ];
+const aiIntegration = prepareAiModules(process.env, baseModules, logger);
+const modules = aiIntegration.modules;
 const databaseToken = createServiceToken<DatabaseClient>("database");
 const registry = new ModuleRegistry({ logger });
 registry.registerGlobalService(databaseToken, database);
@@ -58,14 +76,18 @@ const lifecycle = new ApiLifecycle({
   database,
   registry,
   modules,
-  createApp: () =>
-    createApp({
+  createApp: () => {
+    const ai = resolveAiService(registry, aiIntegration);
+    return createApp({
       logger,
       database,
+      auth,
       version,
       corsOrigins: parseCorsOrigins(env.CORS_ORIGINS),
       registry,
-    }),
+      ...(ai !== undefined ? { ai } : {}),
+    });
+  },
   startHttp: (app) =>
     startHttpServer(app, {
       hostname: env.API_HOST,

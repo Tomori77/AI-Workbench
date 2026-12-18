@@ -7,6 +7,7 @@ import {
   parseDeepSeekModels,
 } from "../src/config.js";
 import { AiError, isAiError, isRetryableAiErrorCode } from "../src/errors.js";
+import { inspectAiModuleConfig } from "../src/index.js";
 
 const modelDefinition = {
   id: "configured-model",
@@ -96,6 +97,54 @@ describe("aiModuleConfigSchema", () => {
     expect(parseDeepSeekModels(undefined)).toEqual([]);
     expect(parseDeepSeekModels(JSON.stringify([modelDefinition]))).toEqual([modelDefinition]);
     expect(() => parseDeepSeekModels("{")).toThrow("DEEPSEEK_MODELS must be valid JSON");
+  });
+});
+
+describe("inspectAiModuleConfig", () => {
+  it("distinguishes unconfigured reasons", () => {
+    expect(inspectAiModuleConfig({})).toEqual({
+      status: "unconfigured",
+      reason: "missing_api_key_and_models",
+    });
+    expect(inspectAiModuleConfig({ DEEPSEEK_API_KEY: "test-key" })).toEqual({
+      status: "unconfigured",
+      reason: "missing_models",
+    });
+    expect(inspectAiModuleConfig({ DEEPSEEK_MODELS: JSON.stringify([modelDefinition]) })).toEqual({
+      status: "unconfigured",
+      reason: "missing_api_key",
+    });
+    expect(inspectAiModuleConfig({ DEEPSEEK_API_KEY: "   ", DEEPSEEK_MODELS: "[]" })).toEqual({
+      status: "unconfigured",
+      reason: "missing_api_key_and_models",
+    });
+  });
+
+  it("reports configured only when key and at least one model are valid", () => {
+    expect(
+      inspectAiModuleConfig({
+        DEEPSEEK_API_KEY: "test-key",
+        DEEPSEEK_MODELS: JSON.stringify([modelDefinition]),
+      }),
+    ).toEqual({ status: "configured" });
+  });
+
+  it("reports invalid config with field paths and without config values", () => {
+    const secret = "test-secret-key";
+    const result = inspectAiModuleConfig({
+      DEEPSEEK_API_KEY: secret,
+      DEEPSEEK_BASE_URL: "ftp://invalid.example",
+      AI_REQUEST_TIMEOUT_MS: "0",
+    });
+
+    expect(result.status).toBe("invalid");
+    if (result.status === "invalid") {
+      expect(result.issues.map((issue) => issue.path)).toEqual(
+        expect.arrayContaining(["DEEPSEEK_BASE_URL", "AI_REQUEST_TIMEOUT_MS"]),
+      );
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+    expect(inspectAiModuleConfig({ DEEPSEEK_MODELS: "not-json" }).status).toBe("invalid");
   });
 });
 

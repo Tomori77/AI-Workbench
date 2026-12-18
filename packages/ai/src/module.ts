@@ -1,5 +1,5 @@
-import { createServiceToken, defineModule } from "@ai-os/core";
-import type { ModuleDefinition, ModuleHealth } from "@ai-os/core";
+import { createServiceToken, defineModule } from "@ai-os/core/runtime";
+import type { ModuleDefinition, ModuleHealth } from "@ai-os/core/runtime";
 import { aiModuleConfigSchema, type AiModuleConfig } from "./config.js";
 import { createDeepSeekProvider } from "./providers/deepseek.js";
 import { createAiRuntime, type AiRuntime } from "./service.js";

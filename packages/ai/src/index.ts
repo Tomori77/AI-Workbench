@@ -1,4 +1,12 @@
 export {
+  aiModuleConfigSchema,
+  inspectAiModuleConfig,
+  type AiModuleConfig,
+  type AiModuleConfigInspection,
+  type AiModuleConfigIssue,
+  type AiModuleConfigUnconfiguredReason,
+} from "./config.js";
+export {
   AI_ERROR_CODES,
   AiError,
   isAiError,
