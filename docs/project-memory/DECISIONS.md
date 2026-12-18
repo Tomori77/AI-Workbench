@@ -37,8 +37,14 @@
 | 流式输出仅在连接成功后发送一次 `start`，正常结束发送一次 `done`；错误/取消/停止通过 `AiError` 终止且不发送 `done`；首个 `delta` 后不再重试；超时与 `AbortSignal` 覆盖实际读取                                             | 保证事件顺序与资源释放可控；`durationMs` 为完整逻辑调用耗时，`attempts` 包含首次请求。                                    |
 | `stop()` 立即拒绝新请求（`PROVIDER_UNAVAILABLE`），取消活动 `complete`/`stream`，有界等待清理并记录未完成请求，重复调用复用同一 Promise；`start()` 启动期间收到 stop 时不能覆盖停止状态，并确保延迟完成的 Provider 被停止 | 停止语义确定、幂等；避免长时间阻塞关闭并保留诊断日志；防止启动/停止竞争导致残留运行中的 Provider。                        |
 
+## Tool Registry V0.1
+
+- 仅修改 `packages/tools` 与必要文档，不修改 Core/API/AI/数据库。
+- Registry 冻结执行快照与 metadata，Descriptor 不暴露 execute；Executor 统一校验/权限/超时/取消并跟踪底层 Promise；`createToolModule()` 通过 `tools.service` 提供并复用有界 `stopToolExecutor()`。
+- 配置映射优先级固定为：直接字段 > `TOOL_*` > `TOOLS_*`，避免环境变量歧义。
+
 ## 待确认 / TODO
 
 - 生产部署细节（Cloudflare Pages/Tunnel/R2、生产 Docker Compose、密钥管理）。
 - 测试服务器数据库是否启用及 pgvector 方案。
-- 后续阶段优先级：Better Auth、AI Provider 接入 API、Tool Registry、Task Engine、MCP、Bookmarks、Knowledge 等。
+- 后续阶段优先级：Better Auth、AI Provider 接入 API、Tool Registry 接入 API/AI/MCP、Task Engine、MCP、Bookmarks、Knowledge 等。

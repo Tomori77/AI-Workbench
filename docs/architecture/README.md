@@ -130,8 +130,8 @@ registry.registerGlobalService(databaseToken, databaseClient);
 
 ## 后续阶段规划
 
-- AI Provider 统一 Adapter（`@ai-os/ai`）
-- Tool Registry（`@ai-os/tools`）
+- AI Provider 统一 Adapter（`@ai-os/ai`，V0.1 已实现，待接入 API）
+- Tool Registry（`@ai-os/tools`，V0.1 已实现，待接入 API）
 - MCP Client / Server 公共能力（`@ai-os/mcp` + `apps/mcp-server`）
 - 基于 pg-boss 的 Task Engine（`@ai-os/tasks` + `apps/worker`）
 - Better Auth 认证与敏感操作权限校验（`@ai-os/auth`）

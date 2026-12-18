@@ -137,9 +137,9 @@ await lifecycle.start();
 6. 为模块逻辑编写 Vitest 测试，运行 `pnpm build && pnpm typecheck && pnpm test`。
 7. 更新本文件中的模块清单与相关项目记忆文档。
 
-## 能力包规划
+## 能力包规划与现状
 
-以下包在 V0.1 仅为占位骨架，后续阶段实现后供模块通过 Service Token 使用：
+以下能力包中 `@ai-os/ai`、`@ai-os/tools` 已实现 V0.1，其余仍为占位骨架；供模块通过 Service Token 使用：
 
 | 包               | 规划职责                                 |
 | ---------------- | ---------------------------------------- |

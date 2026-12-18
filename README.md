@@ -2,7 +2,7 @@
 
 个人 AI 工作台（Personal AI OS）— 采用模块化单体（Modular Monolith）架构，所有业务功能基于 Core Framework 扩展。
 
-> **当前阶段：V0.1 基础工程 + Core V0.1/V0.2 + AI Provider V0.1**。Core 模块系统与 API 生命周期已接入；AI Provider 已在 `@ai-os/ai` 实现但尚未接入 API 路由；业务模块功能尚未实现。
+> **当前阶段：V0.1 基础工程 + Core V0.1/V0.2 + AI Provider V0.1 + Tool Registry V0.1**。Core 模块系统与 API 生命周期已接入；AI Provider 与 Tool Registry 已在能力包实现但尚未接入 API 路由；业务模块功能尚未实现。
 
 ## 技术栈
 
@@ -31,7 +31,7 @@ packages/
   logger/       pino 结构化日志（敏感字段脱敏）
   auth/         占位包（规划：Better Auth）
   ai/           AI Provider 能力包（V0.1：AiService、DeepSeek、流式、超时/取消/重试、用量、Core Module）
-  tools/        占位包（规划：Tool Registry）
+  tools/        Tool Registry 能力包（V0.1：Registry、Executor、ToolService、Core Module）
   mcp/          占位包（规划：MCP Client / Server 公共能力）
   tasks/        占位包（规划：Task Engine / pg-boss）
   storage/      占位包（规划：Cloudflare R2 存储适配）
@@ -133,6 +133,16 @@ pnpm dev:web   # 仅 Web（自动先构建依赖包）
 
 当前尚未接入 `apps/api` 路由与数据库持久化。
 
+## Tool Registry（V0.1）
+
+`@ai-os/tools` 已实现统一工具注册与执行能力包，详见 [`packages/tools/README.md`](packages/tools/README.md)：
+
+- **ToolRegistry**：工具定义校验、ID 规范化、scopes 过滤与冻结执行快照
+- **ToolExecutor**：输入校验、权限检查、超时/取消、统一结果与底层 Promise 活动跟踪
+- **ToolService / Core Module**：`createToolModule()` / `tools.service`，支持有界停止与健康检查
+
+当前尚未接入 `apps/api`、AI Provider 或 MCP。
+
 ## API 一览（V0.1）
 
 | 方法  | 路径                    | 说明                                                                                                     |
@@ -144,7 +154,8 @@ pnpm dev:web   # 仅 Web（自动先构建依赖包）
 ## 当前阶段明确未包含
 
 - 认证、会话与权限校验（`@ai-os/auth` 为占位包）
-- Tool Registry、Task Engine、MCP Client、R2 Storage（对应包均为占位包）
+- Tool Registry 接入 API / AI / MCP（`@ai-os/tools` V0.1 已实现）
+- Task Engine、MCP Client、R2 Storage（对应包均为占位包）
 - AI Provider 接入 API 路由与数据库持久化（`@ai-os/ai` V0.1 已实现）
 - 业务模块功能（`modules/*` 仅注册模块元数据）
 - 生产部署配置（Cloudflare Pages / Tunnel / R2 等仅见部署规划文档）

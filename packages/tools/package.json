@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Tools package scaffold (planned: unified tool registry).",
+  "description": "Unified tool registry contracts, validation, and module integration.",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -16,9 +16,15 @@
   "files": [
     "dist"
   ],
+  "dependencies": {
+    "@ai-os/core": "workspace:*",
+    "@ai-os/logger": "workspace:*",
+    "zod": "^4.6.7"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
   }
 }

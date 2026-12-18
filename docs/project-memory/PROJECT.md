@@ -1,6 +1,6 @@
 # PROJECT
 
-> 最后核对：2026-12-17（以实际代码与测试为准）
+> 最后核对：2026-12-18（以实际代码与测试为准）
 
 ## 项目目标
 
@@ -18,9 +18,10 @@ Personal AI OS 是一个个人 AI 工作台，采用**模块化单体（Modular 
 - **V0.1 基础工程**已完成：Monorepo、Core Framework、数据库、API、Web 状态页、Worker/MCP 骨架、文档。
 - **Core V0.1 模块管理系统**已实现并通过审查修复：生命周期、服务权限隔离、配置校验、路由挂载、健康检查。
 - **Core V0.2 API 组合根接入**已完成：API 使用 Core 生命周期、模块路由挂载、全局数据库服务、健康聚合与带宽限期的幂等关闭。
-- **AI Provider V0.1** 已在 `@ai-os/ai` 实现：统一 Provider Adapter、DeepSeek 对话/SSE 适配器、静态模型配置、`AiService` 运行时、用量校验/估算、超时/重试/取消与 Core 模块接入；尚未接入 `apps/api`（已完成，尚未 Git 提交）。
+- **AI Provider V0.1** 已在 `@ai-os/ai` 实现并提交 `4794675`：统一 Provider Adapter、DeepSeek 对话/SSE 适配器、静态模型配置、`AiService` 运行时、用量校验/估算、超时/重试/取消与 Core 模块接入；尚未接入 `apps/api`。
+- **Tool Registry V0.1** 已在 `@ai-os/tools` 实现（工作区尚未 Git 提交）：类型契约与错误、ID 规范化、`ToolRegistryImpl`、`ToolExecutorImpl`、`ToolServiceImpl`、`createToolModule()` Core 接入、配置/权限/生命周期/有界停止与测试；尚未接入 `apps/api`、AI 或 MCP。
 - 业务模块（dashboard / ai-chat / settings）目前仅导出模块元数据，无业务实现。
-- Better Auth、Tool Registry、Task Engine、MCP、R2 Storage 仍为占位包或规划项。
+- Better Auth、Task Engine、MCP、R2 Storage 仍为占位包或规划项。
 
 ## 技术栈
 

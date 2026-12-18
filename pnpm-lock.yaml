@@ -256,7 +256,17 @@ importers:
 
   packages/tasks: {}
 
-  packages/tools: {}
+  packages/tools:
+    dependencies:
+      '@ai-os/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ai-os/logger':
+        specifier: workspace:*
+        version: link:../logger
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
 packages:
 
