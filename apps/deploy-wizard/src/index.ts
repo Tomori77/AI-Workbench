@@ -40,6 +40,8 @@ export {
 export { formatChecksums, parseChecksums, sha256Hex, verifyChecksum } from "./release/checksums.js";
 export {
   downloadReleaseArtifacts,
+  downloadReleaseManifest,
+  fetchLatestStableRelease,
   parseGitHubRelease,
   RELEASE_REPOSITORY,
   RELEASE_REPOSITORY_SLUG,
@@ -48,8 +50,11 @@ export {
   type DownloadedRelease,
   type GitHubRelease,
   type GitHubReleaseAsset,
+  type LatestReleaseInfo,
+  type LatestReleaseOptions,
   type ReleaseDownloadOptions,
   type ReleaseExpectation,
+  type ReleaseManifestDownloadOptions,
 } from "./release/github-release.js";
 export { assertManifestMatchesRelease, parseReleaseManifest } from "./release/manifest.js";
 export { isSafeAssetPath, isSafeRelativePath } from "./release/paths.js";
@@ -88,6 +93,19 @@ export {
   type OnlineVerifierAdapterOptions,
 } from "./adapters/online-verifier.js";
 export {
+  GitHubReleaseCatalog,
+  type GitHubReleaseCatalogOptions,
+} from "./adapters/release-catalog.js";
+export {
+  buildUpdatePlanDetails,
+  compareVersions,
+  UPDATE_COMPONENT_LABELS,
+  UPDATE_NON_ACTIONS,
+  validateUpdateSelection,
+  type UpdatePlanDetails,
+  type UpdateSelectionValidation,
+} from "./update-plan.js";
+export {
   WranglerCliAdapter,
   resolveWranglerBinPath,
   type WranglerCliAdapterOptions,
@@ -118,6 +136,8 @@ export {
   type CloudflareApiContext,
   type CloudflareApiPort,
   type D1DatabaseResource,
+  type DeployedVersionInput,
+  type DeployedVersionPort,
   type DeploymentApproval,
   type DeploymentPlan,
   type DeploymentProgressEvent,
@@ -130,10 +150,21 @@ export {
   type OnlineVerificationInput,
   type OnlineVerificationResult,
   type OnlineVerifierPort,
+  type ReleaseCatalogPort,
   type TokenVerification,
+  type UpdateApproval,
+  type UpdateComponent,
+  type UpdateComponentId,
+  type UpdateComponentResult,
+  type UpdateComponentStatus,
+  type UpdateMigrationPreview,
+  type UpdatePlan,
+  type UpdateResult,
   type WorkerResource,
   type WranglerDeployInput,
   type WranglerMigrationInput,
   type WranglerPort,
+  type WranglerReleaseDeployInput,
+  type WranglerReleaseMigrationInput,
   type WranglerSecretInput,
 } from "./types.js";

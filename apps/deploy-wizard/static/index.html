@@ -25,6 +25,15 @@
 
       <div id="alert" class="alert" role="alert" hidden></div>
 
+      <nav class="mode-nav" aria-label="部署器功能入口">
+        <button id="mode-deploy-button" class="btn btn-primary" type="button" data-mode="deploy">
+          首次部署
+        </button>
+        <button id="mode-update-button" class="btn btn-ghost" type="button" data-mode="update">
+          版本更新
+        </button>
+      </nav>
+
       <section id="form-section" class="panel" aria-labelledby="form-title">
         <div class="section-head">
           <span class="step-index" aria-hidden="true">01</span>
@@ -108,6 +117,77 @@
         </form>
       </section>
 
+      <section id="update-form-section" class="panel" aria-labelledby="update-form-title" hidden>
+        <div class="section-head">
+          <span class="step-index" aria-hidden="true">01</span>
+          <div>
+            <h2 id="update-form-title">检查版本更新</h2>
+            <p class="section-note">
+              读取当前已部署版本与 GitHub Releases 最新正式版本，对比 Release Manifest
+              后生成更新计划。 更新不会重建 D1、不会重置工作台密码，也不会覆盖现有 Secrets。
+            </p>
+          </div>
+        </div>
+
+        <form id="update-form" novalidate autocomplete="off">
+          <div class="field">
+            <label for="update-account-id">Cloudflare Account ID</label>
+            <input
+              id="update-account-id"
+              name="accountId"
+              type="text"
+              inputmode="text"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="128"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="update-api-token">Cloudflare API Token</label>
+            <input
+              id="update-api-token"
+              name="apiToken"
+              type="password"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              required
+            />
+            <p class="hint">
+              仅用于检查现有 Worker/D1 与执行已确认的更新；更新完成后请撤销该 Token。
+            </p>
+          </div>
+
+          <div class="field">
+            <label for="update-workbench-password">工作台密码（仅用于更新后验证）</label>
+            <input
+              id="update-workbench-password"
+              name="workbenchPassword"
+              type="password"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              required
+            />
+            <p class="hint">
+              不会重新设置或修改工作台密码；仅用于更新后登录、Session 与退出登录验证。
+            </p>
+          </div>
+
+          <div class="form-actions">
+            <button id="update-check-button" class="btn btn-primary" type="submit">
+              检查并生成更新计划
+            </button>
+            <button id="update-clear-form-button" class="btn btn-ghost" type="button">
+              清空输入
+            </button>
+          </div>
+        </form>
+      </section>
+
       <section id="plan-section" class="panel" aria-labelledby="plan-title" hidden>
         <div class="section-head">
           <span class="step-index" aria-hidden="true">02</span>
@@ -165,6 +245,94 @@
             确认并执行部署或更新
           </button>
           <button id="cancel-plan-button" class="btn btn-ghost" type="button">取消并清空</button>
+        </div>
+      </section>
+
+      <section id="update-plan-section" class="panel" aria-labelledby="update-plan-title" hidden>
+        <div class="section-head">
+          <span class="step-index" aria-hidden="true">02</span>
+          <div>
+            <h2 id="update-plan-title">确认版本更新计划</h2>
+            <p class="section-note">
+              组件变化基于 Release Manifest 判断；请选择要更新的组件并核对将执行与不会执行的操作。
+            </p>
+          </div>
+        </div>
+
+        <div class="metadata-grid">
+          <div class="metadata-item">
+            <span class="metadata-label">当前版本</span>
+            <span id="update-current-version" class="metadata-value mono"></span>
+          </div>
+          <div class="metadata-item">
+            <span class="metadata-label">目标版本</span>
+            <span id="update-target-version" class="metadata-value mono"></span>
+          </div>
+          <div class="metadata-item">
+            <span class="metadata-label">工作台访问来源</span>
+            <span id="update-origin" class="metadata-value mono"></span>
+          </div>
+          <div class="metadata-item">
+            <span class="metadata-label">Worker / D1</span>
+            <span id="update-resources" class="metadata-value"></span>
+          </div>
+        </div>
+
+        <div class="detail-card">
+          <h3>版本更新说明</h3>
+          <pre id="update-release-notes" class="release-notes"></pre>
+        </div>
+
+        <div class="detail-card">
+          <h3>更新组件</h3>
+          <div id="update-components" class="update-components"></div>
+          <p id="update-selection-hint" class="update-selection-hint" hidden></p>
+        </div>
+
+        <div class="detail-card">
+          <h3>必须同步更新的组件</h3>
+          <p id="update-required-components" class="hint"></p>
+        </div>
+
+        <div id="update-dependencies-block" class="notice-box notice-box-warn" hidden>
+          <h3>组件依赖与兼容性规则</h3>
+          <ul id="update-dependencies" class="bullet-list"></ul>
+        </div>
+
+        <div class="detail-card">
+          <h3>数据库迁移内容及影响</h3>
+          <p id="update-migration-impact" class="hint"></p>
+          <div id="update-migration-previews" class="migration-previews"></div>
+        </div>
+
+        <div class="detail-card">
+          <h3>将执行的操作</h3>
+          <ul id="update-actions" class="bullet-list"></ul>
+        </div>
+
+        <div class="detail-card">
+          <h3>不会执行的操作</h3>
+          <ul id="update-non-actions" class="bullet-list"></ul>
+        </div>
+
+        <div id="update-warnings-block" class="notice-box notice-box-warn" hidden>
+          <h3>风险与说明</h3>
+          <ul id="update-warnings" class="bullet-list"></ul>
+        </div>
+
+        <div class="confirm-box">
+          <p id="update-selected-components" class="hint"></p>
+          <label class="checkbox-label">
+            <input id="update-confirm-plan" type="checkbox" />
+            <span>我已核对当前/目标版本、所选组件与操作范围，并明确确认执行本次版本更新。</span>
+          </label>
+        </div>
+
+        <div class="form-actions">
+          <button id="update-execute-button" class="btn btn-primary" type="button" disabled>
+            确认并执行版本更新
+          </button>
+          <button id="update-cancel-button" class="btn btn-ghost" type="button">取消并清空</button>
         </div>
       </section>
 
@@ -264,6 +432,56 @@
 
         <div class="form-actions">
           <button id="clear-state-button" class="btn btn-ghost" type="button">清空页面状态</button>
+        </div>
+      </section>
+
+      <section
+        id="update-result-section"
+        class="panel"
+        aria-labelledby="update-result-title"
+        hidden
+      >
+        <div class="section-head">
+          <span class="step-index" aria-hidden="true">03</span>
+          <div>
+            <h2 id="update-result-title">版本更新结果</h2>
+            <p id="update-result-status" class="section-note" role="status" aria-live="polite"></p>
+          </div>
+        </div>
+
+        <div class="metadata-grid">
+          <div class="metadata-item">
+            <span class="metadata-label">当前版本 → 目标版本</span>
+            <span id="update-result-versions" class="metadata-value mono"></span>
+          </div>
+          <div class="metadata-item">
+            <span class="metadata-label">最终部署版本</span>
+            <span id="update-final-version" class="metadata-value mono"></span>
+          </div>
+        </div>
+
+        <p id="update-result-message" class="result-message"></p>
+        <p id="update-result-code" class="result-code mono" hidden></p>
+
+        <div id="update-result-components" class="result-details"></div>
+        <div id="update-verification-block" class="detail-card" hidden>
+          <h3>线上验证</h3>
+          <ul id="update-verification" class="detail-list"></ul>
+        </div>
+        <div id="update-result-warnings-block" class="notice-box notice-box-warn" hidden>
+          <h3>说明</h3>
+          <ul id="update-result-warnings" class="bullet-list"></ul>
+        </div>
+
+        <div id="update-revoke-reminder" class="notice-box notice-box-strong">
+          <h3>请撤销本次使用的 Cloudflare API Token</h3>
+          <p class="hint">更新流程已结束，请前往 Cloudflare Dashboard 撤销本次使用的 API Token。</p>
+        </div>
+
+        <div class="form-actions">
+          <button id="update-clear-state-button" class="btn btn-ghost" type="button">
+            清空页面状态
+          </button>
         </div>
       </section>
 

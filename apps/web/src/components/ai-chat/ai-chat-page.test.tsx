@@ -71,7 +71,7 @@ describe("AiChatPage catalog", () => {
     renderPage();
 
     expect(
-      await screen.findByText("AI 服务未配置，请先在服务端完成 AI Provider 配置。"),
+      await screen.findByText("AI 服务未配置，请先在「设置」中完成 AI Provider 配置。"),
     ).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Provider" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "模型" })).toBeDisabled();
@@ -107,13 +107,13 @@ describe("AiChatPage catalog", () => {
     renderPage();
 
     expect(
-      await screen.findByText("AI 服务未配置，请先在服务端完成 AI Provider 配置。"),
+      await screen.findByText("AI 服务未配置，请先在「设置」中完成 AI Provider 配置。"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("AI 服务暂不可用，请稍后重试。");
     expect(
-      screen.getByText("AI 服务未配置，请先在服务端完成 AI Provider 配置。"),
+      screen.getByText("AI 服务未配置，请先在「设置」中完成 AI Provider 配置。"),
     ).toBeInTheDocument();
     expect(screen.queryByText("raw provider error")).not.toBeInTheDocument();
     expect(modelCalls).toBe(0);

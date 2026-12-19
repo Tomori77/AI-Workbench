@@ -1,5 +1,6 @@
 import { CloudflareApiAdapter } from "./adapters/cloudflare-api.js";
 import { OnlineVerifierAdapter } from "./adapters/online-verifier.js";
+import { GitHubReleaseCatalog } from "./adapters/release-catalog.js";
 import { WranglerCliAdapter } from "./adapters/wrangler-cli.js";
 import { DeploymentExecutor } from "./executor.js";
 import { startLocalExecutorServer } from "./local-server.js";
@@ -7,10 +8,13 @@ import { resolveDefaultRepoRoot, resolveProjectPaths } from "./types.js";
 
 async function main(): Promise<void> {
   const project = resolveProjectPaths(resolveDefaultRepoRoot());
+  const onlineVerifier = new OnlineVerifierAdapter();
   const executor = new DeploymentExecutor({
     cloudflare: new CloudflareApiAdapter(),
     wrangler: new WranglerCliAdapter({ project }),
-    onlineVerifier: new OnlineVerifierAdapter(),
+    onlineVerifier,
+    releaseCatalog: new GitHubReleaseCatalog(),
+    deployedVersion: onlineVerifier,
   });
   const server = await startLocalExecutorServer({ executor });
   process.stdout.write(`Deployment wizard: ${server.url}/\n`);

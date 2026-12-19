@@ -1,6 +1,6 @@
 # API
 
-> 详细规范见 `docs/api/README.md`、`docs/architecture/cloudflare-only.md`、`docs/architecture/workbench-auth.md`、`docs/architecture/enhancement-nodes.md`、`docs/architecture/page-tools.md`；最后核对：2026-12-18。
+> 详细规范见 `docs/api/README.md`、`docs/architecture/cloudflare-only.md`、`docs/architecture/workbench-auth.md`、`docs/architecture/enhancement-nodes.md`、`docs/architecture/page-tools.md`；最后核对：2026-12-19。
 
 ## 基础约定
 
@@ -48,11 +48,18 @@
 - API Client（阶段 3.3，`packages/api-client`）：`client.ai.providers(options?)`、`models(options?)`、`chat(request, options?)`、`streamChat(request, options?)`（返回 `AsyncIterable<AiSseEvent>`）；复用 shared Zod 类型/现有 `baseUrl`/`credentials: "include"`/`ApiClientError` envelope，支持 `AbortSignal`，流式不自动重试；独立通用 SSE Parser（`SseParser`/`createSseParser`/`parseSseStream`/`SseParseError`）处理跨 chunk、CRLF/LF、字段/注释/多行 data/UTF-8/EOF/reader 异常并释放资源；错误分为 `ApiClientError`、`SseParseError`、`AiStreamProtocolError`、`AiStreamApiError`、`AiStreamInterruptedError` 与不吞掉的 `AbortError`；事件名+JSON `type` 双校验 `aiSseEventSchema`，`error` 事件抛 `AiStreamApiError`，`done` 结束，缺 `done`/非法 JSON/schema 失败/名称不匹配抛 `AiStreamProtocolError`；不记录/返回密钥/Cookie/Authorization/完整请求头。新增测试 `sse.test.ts` 16 项 + `ai.test.ts` 17 项（mock fetch/可控 ReadableStream，不联网）；API Client 合计 40 项/3 文件。
 - 前端 AI 对话接入（阶段 3.4，`apps/web`）：工作台局部视图切换（`system` 默认 / `ai-chat`，无路由）；`useAiChat` 通过 `apiClient.ai.providers()`/`models()` 加载并刷新 Provider/Model（按真实 `providerId` 过滤、模型 `ref` 作为请求 `model`、默认首个流式模型、刷新失败保留旧数据与选择、未配置刷新失败同时保留提示与错误/重试、AbortController+请求序号防陈旧响应含 StrictMode）；通过 `apiClient.ai.streamChat(request, { signal })` 流式对话（请求含 `stream: true`），仅消费 `AiSseEvent` 不重复解析 SSE；仅将已完成且非空白轮次按 `turnId` 配对后加入上下文并追加新用户消息，发送前经 shared Zod schema 与限制（50 条/16000 字符/64000 字符）及 `DEFAULT_AI_CHAT_LIMITS.maxRequestBytes`（实际 `JSON.stringify` 后 `TextEncoder` UTF-8 字节数）校验；停止生成保留已有内容并标记 `cancelled`（不参与后续上下文），unmount/切换/退出取消请求，退出登录先置未认证并卸载页面再调用 logout API（并发去重，失败保持未认证并在重新登录前暂停自动 Session 检查），同步活动锁与活动请求对象身份隔离防止重复发送和旧请求影响新请求；历史消息 `React.memo`/解析记忆化与引用稳定；安全中文错误映射，仅真实工作台 HTTP 401（`ApiClientError.status === 401`）调用 `useAuth.expireSession()`，SSE `error` 事件的 `UNAUTHORIZED` 不触发工作台退出（已核对服务端协议：Provider 鉴权错误映射为 503，Session 校验在 SSE 建立前返回 HTTP 401）；消息仅以 React 文本节点渲染纯文本与三反引号代码块（无 HTML 解析/链接/图片/外部资源/`dangerouslySetInnerHTML`/Markdown 依赖），仅页面内存保存，不写 localStorage/sessionStorage/IndexedDB。
 
+### AI 设置接口（2026-12-19 已实现最小版）
+
+- `GET /api/v1/settings/ai`、`PUT /api/v1/settings/ai`、`DELETE /api/v1/settings/ai`（`apps/api/src/routes/ai-settings.ts`）全部经现有 Session 中间件、响应 `Cache-Control: no-store`。
+- GET 返回 `{ provider: "deepseek", configured, baseUrl, models, updatedAt, needsReconfiguration? }`，永不返回 API Key；PUT JSON `{ apiKey?, baseUrl?, models? }`（Zod 校验，至少一项；`apiKey` 省略时保留已保存密钥，未配置/无法解密时必须提供；请求体上限 16 KiB）；DELETE 清除配置；未配置服务运行时返回 503。
+- 实现：`apps/api/src/ai-settings.ts` 将 API Key 以 AES-256-GCM 加密存 D1 `ai_provider_config`（随机 96-bit IV、AAD 绑定 provider、密钥由 `WORKBENCH_PASSWORD_HASH` 域分离 SHA-256 派生，D1 不存明文）；`resolveAiService()` 按请求构建 DeepSeek `AiService`，无 D1 配置/解密失败时回退 env `DEEPSEEK_API_KEY`；存储不可用或解密失败仅安全日志，不泄漏 Key；未改 `AiService`/Provider 公共接口。
+- 客户端/前端：`@ai-os/api-client` 新增 `settings.ai.get/update/clear`；Web 新增设置页与顶部“设置”导航；未配置 AI 对话提示指向设置页；不写浏览器存储。
+
 ## 访问认证与后续接口设计（阶段 2 已实现部分 + 未实现部分）
 
 - 已实现：单用户工作台密码认证、D1 Session/限流、默认拒绝中间件、前端登录/退出、`WORKBENCH_PASSWORD_HASH`（PBKDF2-HMAC-SHA256 默认 10k 迭代，离线 CLI 生成）与 `credential_version` 轮换失效；Node 开发态使用内存 Session/限流存储。
 - 未实现：注册/多用户/RBAC、密码修改 API、Session 空闲过期/滑动续期/refresh token、过期 Session/限流记录清理 Cron、独立 CSRF 校验中间件、Cloudflare Access。
-- AI Provider 配置（未实现）：写操作只接受新密钥并加密保存（主密钥在 Workers Secret，AES-GCM 密文存 D1），读取只返回掩码/配置状态，永不返回明文 Key；日志/错误脱敏。
+- AI Provider 配置（2026-12-19 已实现最小版）：写操作接受新密钥并加密保存（AES-256-GCM 密文存 D1，密钥由 `WORKBENCH_PASSWORD_HASH` 域分离派生），读取只返回配置状态、永不返回明文 Key；日志/错误脱敏；密码哈希变更后需重新填写；独立主密钥轮换/多 Provider/撤销未实现。
 - 增强节点管理（未实现）：管理员 Session 生成一次性注册令牌、审批/查看/禁用/注销节点；节点协议端点为注册、心跳、能力更新、任务领取/租约、进度、结果（节点签名身份，非用户 Session）；任务不阻塞 HTTP 同步等待，节点离线返回能力不可用，不影响其他轻量 API。
 - 部署向导（未实现）：独立静态来源，不调用工作台业务 API、不共享 Session。
 
@@ -76,7 +83,7 @@
 - 兼容性：`compatibility_date = "2026-01-01"`，未声明 `nodejs_compat`；Core `@ai-os/core/runtime` 排除 `dotenv`，Database `@ai-os/database/d1` 排除 PG；3 个模块元数据包改用 `@ai-os/core/runtime` 导入；pino 经 Wrangler 浏览器入口在本地 workerd 可用。阶段 3.2 修复 `packages/ai` 运行时长期 `AbortController` 跨请求 I/O 错误，改用每请求 `AbortController`；未修改 Core/Tools/Auth/DB 公共接口或 AI Provider 业务逻辑。
 - Workers 无 SIGINT/SIGTERM 与可靠 `stop()`；请求级状态不存模块单例。AI chat 路由已使用 `request.signal` 传播客户端取消（非流式/流式）；`ctx.waitUntil` 最多 30 秒尽力窗口，可靠后台任务后续用按需 Queues 或节点任务（不无限等待节点）。
 - 健康响应 `uptimeSeconds` 在 Worker 中只表示当前 isolate/入口启动时长，不等于服务连续运行时间。
-- 认证 Session 已在本地 workerd 验证（真实 D1：登录/Cookie/限流/过期/登出/跨重启持久化/密码哈希轮换失效/默认拒绝），真实浏览器验证登录/刷新保持/退出/过期回登录页/无本地存储 token；阶段 3.2 AI API/SSE 已用本地 workerd + mock Provider 冒烟验证并通过 Node HTTP mock 冒烟；阶段 3.3 API Client AI/SSE 解析已完成离线 mock 单元测试；阶段 3.4 前端 AI 对话已通过单元/组件测试与本地 Node API + Vite + mock Provider 真实浏览器验证（流式、模型选择、停止、IME、切换取消、默认视图、无应用存储；无真实 Key/真实 Provider）；Node 入口使用内存 stores 并已冒烟。仅本地 Wrangler/workerd/浏览器/mock 验证；未连接真实 Cloudflare 账号、未使用 API Token、未执行线上部署、未调用真实 DeepSeek；R2、节点端点、页面工具、Provider 密钥管理、聊天历史/持久化均未实现。
+- 认证 Session 已在本地 workerd 验证（真实 D1：登录/Cookie/限流/过期/登出/跨重启持久化/密码哈希轮换失效/默认拒绝），真实浏览器验证登录/刷新保持/退出/过期回登录页/无本地存储 token；阶段 3.2 AI API/SSE 已用本地 workerd + mock Provider 冒烟验证并通过 Node HTTP mock 冒烟；阶段 3.3 API Client AI/SSE 解析已完成离线 mock 单元测试；阶段 3.4 前端 AI 对话已通过单元/组件测试与本地 Node API + Vite + mock Provider 真实浏览器验证（流式、模型选择、停止、IME、切换取消、默认视图、无应用存储；无真实 Key/真实 Provider）；Node 入口使用内存 stores 并已冒烟。仅本地 Wrangler/workerd/浏览器/mock 验证；未连接真实 Cloudflare 账号、未使用 API Token、未执行线上部署、未调用真实 DeepSeek；R2、节点端点、页面工具、独立主密钥轮换/多 Provider、聊天历史/持久化均未实现；工作台内 AI Provider 配置（D1 加密 + Settings 页面 + 动态解析）已于 2026-12-19 实现。
 - 面向 MCP 的 `/api/v1/mcp` 路由属于后续 MCP 阶段，当前不存在。
 - **页面工具接口（目标设计，尚未实现）**：管理 API `/api/v1/page-tools`（Session + `page_tools.manage` + Feature/Runtime + Origin/CSRF）用于单 HTML/工具包/外部 URL 的 CRUD、版本更新、启用/禁用、删除、权限与启动描述；运行需 `page_tools.run`；资源由独立来源运行时 Worker 提供（不挂 `/api/v1`、不读 Session、不设 Cookie）；Bridge 后端端点逐次校验 Session/工具状态/版本/授权/参数/限额，禁止任意代理；不通过 `ToolService.execute()`、不自动暴露 AI/MCP。
 
@@ -94,6 +101,7 @@
 - `apps/api/tests/auth.test.ts`：登录/错误密码/Cookie 属性/限流 429+`Retry-After`/Session/过期/登出/密码轮换/白名单/非法 JSON/缺少配置 503（10 项，内存 stores + Hono）。
 - `apps/api/tests/ai-integration.test.ts`：AI 配置分类与 `AiService` 解析/注入（4 项）。
 - `apps/api/tests/ai.test.ts`：fake `AiService` 路由测试覆盖未认证/未配置/普通/SSE/错误映射/首事件前后失败/Retry-After/取消/断开/错误隔离（24 项）。
+- `apps/api/tests/ai-settings.test.ts`（2026-12-19 新增）：AES-GCM 加密落库/不回显/动态 AI 调用/解密失败回退/鉴权/校验/503（5 项）。
 - `apps/api/tests/worker.test.ts`：显式 env 映射（Secret 不映射）、并发/重复初始化仅一次、D1 不可用降级、初始化失败 503 与重试、受保护路由 401 等（7 项，fake D1）。
 - `packages/api-client/tests`：原 client 7 项 + `sse.test.ts` 16 项 + `ai.test.ts` 17 项 = 40 项/3 文件（mock fetch/可控流，不联网）。
-- Web 测试 69 项/7 文件（阶段 3.4 及收尾修复新增 AI 对话逻辑/组件/目录/会话过期/竞态/字节预检等测试）；当前 API 共 6 个测试文件、63 项测试通过；全仓 410 项测试（43 个测试文件）、typecheck、build、lint、format 通过（2026-12-18 阶段 3.4 收尾修复后；详见 PROGRESS）。本地 workerd/Node mock/真实浏览器验证与上述单元/接口测试分开记录。
+- Web 测试 69 项/7 文件（阶段 3.4 及收尾修复新增 AI 对话逻辑/组件/目录/会话过期/竞态/字节预检等测试）；当前 API 共 6 个测试文件、63 项测试通过；全仓 410 项测试（43 个测试文件）、typecheck、build、lint、format 通过（2026-12-18 阶段 3.4 收尾修复后；详见 PROGRESS）。2026-12-19 新增 SettingsPage 3 项、API Client settings 1 项、API AI 设置 5 项，并回归相关 AI/Worker/Web 测试；本地 workerd/Node mock/真实浏览器验证与上述单元/接口测试分开记录。

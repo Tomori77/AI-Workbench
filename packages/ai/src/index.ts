@@ -15,6 +15,7 @@ export {
   type AiErrorOptions,
 } from "./errors.js";
 export { AI_MODULE_ID, aiServiceToken, createAiModule } from "./module.js";
+export { createAiRuntime, type AiRuntime, type AiRuntimeOptions } from "./service.js";
 export {
   DEEPSEEK_PROVIDER_ID,
   createDeepSeekProvider,

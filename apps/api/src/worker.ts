@@ -9,6 +9,7 @@ import { settingsModule } from "@ai-os/module-settings";
 import type { ApiErrorResponse } from "@ai-os/shared";
 import type { Hono } from "hono";
 import { prepareAiModules, resolveAiService } from "./ai-integration.js";
+import { createAiSettingsService } from "./ai-settings.js";
 import { createApp } from "./app.js";
 
 export interface WorkerEnv {
@@ -109,6 +110,14 @@ async function initializeRuntime(
 
   await registry.initialize(aiIntegration.modules);
   const ai = resolveAiService(registry, aiIntegration);
+  const aiSettings = createAiSettingsService({
+    ...(env.DB !== undefined ? { database: env.DB } : {}),
+    ...(env.WORKBENCH_PASSWORD_HASH !== undefined
+      ? { passwordHash: env.WORKBENCH_PASSWORD_HASH }
+      : {}),
+    logger,
+    ...(ai !== undefined ? { fallbackAi: ai } : {}),
+  });
 
   const app = createApp({
     logger,
@@ -118,6 +127,8 @@ async function initializeRuntime(
     corsOrigins: parseCorsOrigins(env.CORS_ORIGINS),
     registry,
     ...(ai !== undefined ? { ai } : {}),
+    resolveAi: () => aiSettings.resolveAiService(),
+    aiSettings,
   });
   registry.mountRoutes(app);
   await registry.start();

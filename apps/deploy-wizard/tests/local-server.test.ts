@@ -5,13 +5,23 @@ import { startLocalExecutorServer } from "../src/local-server.js";
 import type { LocalExecutorServer } from "../src/local-server.js";
 import {
   MockCloudflareApi,
+  MockDeployedVersion,
   MockOnlineVerifier,
+  MockReleaseCatalog,
   MockWrangler,
   TEST_ACCOUNT_ID,
   TEST_API_TOKEN,
   TEST_WORKBENCH_PASSWORD,
+  createMockRelease,
 } from "./fakes.js";
-import type { DeploymentPlan } from "../src/types.js";
+import type { DeploymentPlan, UpdatePlan, UpdateResult } from "../src/types.js";
+import {
+  addMigration,
+  createVersionedManifest,
+  TARGET_VERSION,
+  withAssetChange,
+  withWorkerChange,
+} from "./update-fixtures.js";
 
 const SECRETS = [TEST_API_TOKEN, TEST_WORKBENCH_PASSWORD] as const;
 
@@ -275,6 +285,155 @@ describe("LocalDeploymentServer", () => {
       ).rejects.toMatchObject({ code: "PLAN_NOT_FOUND" });
     } finally {
       await server.close().catch(() => undefined);
+    }
+  });
+
+  it("runs update plan -> selection validation -> confirmed update without leaking secrets", async () => {
+    const added = addMigration(
+      withAssetChange(withWorkerChange(createVersionedManifest(TARGET_VERSION))),
+      "0002_update.sql",
+      "CREATE TABLE notes (id TEXT PRIMARY KEY);\n",
+    );
+    const targetManifest = added.manifest;
+    const currentManifest = createVersionedManifest();
+    const downloaded = createMockRelease({
+      manifest: targetManifest,
+      migrations: new Map([["0002_update.sql", added.bytes]]),
+    });
+    const releaseCatalog = new MockReleaseCatalog({ currentManifest, downloaded });
+    const deployedVersion = new MockDeployedVersion({ versions: ["0.1.0", "0.2.0"] });
+    const executor = new DeploymentExecutor({
+      cloudflare: new MockCloudflareApi({
+        workerExists: true,
+        d1Databases: [{ id: "existing-db-id", name: "personal-ai-os-db" }],
+      }),
+      wrangler: new MockWrangler({}),
+      onlineVerifier: new MockOnlineVerifier({}),
+      releaseCatalog,
+      deployedVersion,
+    });
+    const server = await startLocalExecutorServer({ executor });
+    try {
+      const body = {
+        accountId: TEST_ACCOUNT_ID,
+        apiToken: TEST_API_TOKEN,
+        workbenchPassword: TEST_WORKBENCH_PASSWORD,
+      };
+      const unauthorized = await jsonRequest(server, "/api/update/plan", {
+        token: null,
+        body,
+      });
+      expect(unauthorized.response.status).toBe(401);
+      expect(JSON.stringify(unauthorized.payload)).not.toContain(TEST_API_TOKEN);
+
+      const badOrigin = await jsonRequest(server, "/api/update/plan", {
+        origin: "https://evil.example",
+        body,
+      });
+      expect(badOrigin.response.status).toBe(403);
+
+      const planResponse = await jsonRequest(server, "/api/update/plan", {
+        origin: server.url,
+        body,
+      });
+      expect(planResponse.response.status).toBe(200);
+      const plan = (planResponse.payload as { readonly plan: UpdatePlan }).plan;
+      expect(plan).toMatchObject({
+        updateAvailable: true,
+        currentVersion: "0.1.0",
+        targetVersion: "0.2.0",
+        requiredComponents: ["worker", "assets", "migrations"],
+      });
+      for (const secret of SECRETS) {
+        expect(JSON.stringify(planResponse.payload)).not.toContain(secret);
+      }
+
+      const premature = await jsonRequest(server, "/api/update/execute", {
+        origin: server.url,
+        body: {
+          planId: plan.planId,
+          confirmed: false,
+          selectedComponents: ["worker", "assets", "migrations"],
+        },
+      });
+      expect(premature.response.status).toBe(400);
+      expect(premature.payload).toMatchObject({ error: { code: "CONFIRMATION_REQUIRED" } });
+
+      const invalidSelection = await jsonRequest(server, "/api/update/execute", {
+        origin: server.url,
+        body: {
+          planId: plan.planId,
+          confirmed: true,
+          selectedComponents: ["worker"],
+        },
+      });
+      expect(invalidSelection.response.status).toBe(400);
+      expect(invalidSelection.payload).toMatchObject({
+        error: { code: "UPDATE_INCOMPATIBLE" },
+      });
+      for (const secret of SECRETS) {
+        expect(JSON.stringify(invalidSelection.payload)).not.toContain(secret);
+      }
+
+      const unknownComponent = await jsonRequest(server, "/api/update/execute", {
+        origin: server.url,
+        body: {
+          planId: plan.planId,
+          confirmed: true,
+          selectedComponents: ["worker", "unknown"],
+        },
+      });
+      expect(unknownComponent.response.status).toBe(400);
+      expect(unknownComponent.payload).toMatchObject({ error: { code: "INVALID_INPUT" } });
+
+      const executeResponse = await jsonRequest(server, "/api/update/execute", {
+        origin: server.url,
+        body: {
+          planId: plan.planId,
+          confirmed: true,
+          selectedComponents: ["worker", "assets", "migrations"],
+        },
+      });
+      expect(executeResponse.response.status).toBe(200);
+      const result = (executeResponse.payload as { readonly result: UpdateResult }).result;
+      expect(result).toMatchObject({
+        success: true,
+        currentVersion: "0.1.0",
+        targetVersion: "0.2.0",
+        finalVersion: "0.2.0",
+      });
+      expect(result.components.every((component) => component.status === "updated")).toBe(true);
+      for (const secret of SECRETS) {
+        expect(JSON.stringify(executeResponse.payload)).not.toContain(secret);
+      }
+
+      const replay = await jsonRequest(server, "/api/update/execute", {
+        origin: server.url,
+        body: {
+          planId: plan.planId,
+          confirmed: true,
+          selectedComponents: ["worker", "assets", "migrations"],
+        },
+      });
+      expect(replay.response.status).toBe(409);
+      expect(replay.payload).toMatchObject({ error: { code: "PLAN_NOT_FOUND" } });
+
+      const nextPlanResponse = await jsonRequest(server, "/api/update/plan", { body });
+      const nextPlan = (nextPlanResponse.payload as { readonly plan: UpdatePlan }).plan;
+      const cancel = await jsonRequest(server, "/api/update/cancel", { body: {} });
+      expect(cancel.response.status).toBe(200);
+      expect(cancel.payload).toEqual({ ok: true });
+      const afterCancel = await jsonRequest(server, "/api/update/execute", {
+        body: {
+          planId: nextPlan.planId,
+          confirmed: true,
+          selectedComponents: ["worker", "assets", "migrations"],
+        },
+      });
+      expect(afterCancel.response.status).toBe(409);
+      expect(afterCancel.payload).toMatchObject({ error: { code: "PLAN_NOT_FOUND" } });
+    } finally {
+      await server.close();
     }
   });
 });

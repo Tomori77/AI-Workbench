@@ -157,3 +157,19 @@
 - 确认 Page Tools 安全补充决策：CSP 默认模式（兼容内联默认 + 严格可选，或仅严格）、是否未来使用静态 hash（不默认 nonce）；是否接受路径绑定令牌的日志/历史暴露及脱敏方案、是否评估一次性启动交换/受控 CORS 响应头；ZIP 推荐限额与 A/B 方案选择；资源默认 `no-store` 不启用缓存；文件选择器残余风险提示/可信工具范围；测试验收需真实 workerd/真实浏览器后再冻结限制。
 - 确认下一阶段唯一最小实施任务范围（阶段 1 本地骨架、阶段 2 密码登录/Session、阶段 3.1–3.4 AI 能力与前端 AI 对话、部署向导阶段 B 本地执行器与阶段 C UI 已完成本地/Mock 验证；Windows 独立部署器阶段 1 SEA 与阶段 2 Release 流水线/下载校验已完成本地验证，未触发 Actions/未发布 Release；阶段 3 等待用户指定后再开始，不自动进入）。
 - 测试服务器数据库是否启用及 pgvector 方案（当前仅本地 Docker PG 可用）；后续阶段优先级（认证、AI API/Embedding、Tools API/MCP、节点、业务模块等）。
+
+## 2026-12-19 首次上线优先级与工作台内 AI 配置
+
+- **优先级调整**：以工作台首次成功上线为当前唯一目标，暂停完整部署器、Cloudflare 直接 REST API、完整更新系统、完整 D1 REST 迁移 runner、Secret 继承兼容等非首次上线能力；不重做已验收 Core/Auth/AI/Tools。
+- **首次部署路径**：复用现有 Node CLI 部署向导（`pnpm --filter @ai-os/deploy-wizard start`）+ Wrangler CLI，继续复用同名 Worker 默认更新、同名 D1 默认复用并显式确认；不自动删除/重建资源；保留既有 D1 数据与密码功能；SEA EXE 仍为阶段 1 占位，本次不作为上线路径。
+- **AI Key 配置位置**：部署页不处理 AI API Key；用户登录工作台后在“设置”页配置 DeepSeek API Key/Base URL/模型，保存到 D1 `ai_provider_config`（迁移 `0003_ai_provider_config.sql`）；`GET/PUT/DELETE /api/v1/settings/ai` 受 Session 保护、`no-store`、不回显明文；动态 resolver 优先使用 D1 配置，缺失时回退 env `DEEPSEEK_API_KEY`。
+- **加密方案与限制**：AES-256-GCM，随机 96-bit IV，AAD 绑定 provider，密钥由当前 `WORKBENCH_PASSWORD_HASH` 做域分离 SHA-256 派生；避免新增部署 Secret/部署页字段，但密码哈希轮换（含重新部署重算哈希）后需重新填写 AI Key（设置页显示 `needsReconfiguration`）；独立主密钥/多版本轮换/多 Provider/撤销留待后续。
+
+## 2026-12-19 版本更新能力（本地实现，未真实执行）
+
+- **最小复用**：不重做部署架构；复用现有 GitHub Release Manifest/ZIP/checksum 校验、`DeploymentExecutor`、Wrangler CLI 与线上验证。更新入口与首次部署并存且互不影响；不修改 AI/Auth/Core 业务模块。
+- **版本来源与组件差异**：当前版本读取 Worker `/api/v1/system/health` 的 `version`；目标版本取 GitHub `releases/latest`（仅正式稳定 `vX.Y.Z`，校验资产/commit，Release Notes 有界纯文本）。组件变化必须比较当前与目标 Release Manifest（Worker 模块哈希/配置、Assets 文件哈希/配置、迁移文件哈希），不得仅按版本号推断；当前版本 Manifest 不可用时按目标组件全部已变化处理并显示警告；同版本或更低版本不生成可执行更新（不降级）。
+- **组件与依赖规则**：组件为 `worker`、`assets`、`migrations`。Worker 与 Static Assets 同属一次 Wrangler deploy，变化时互为 `requires`（原子更新，不能单独拆出）；应用代码与迁移同时变化时，所有已变化组件自动标记 `required` 并必须一起更新（避免 Worker/前端与数据库结构不兼容）；仅迁移变化时迁移为可选、可单独执行；空选择、未变化/未知组件、缺必需/联动组件及应用/迁移拆分组合由后端校验拒绝（`UPDATE_SELECTION_INVALID` / `UPDATE_INCOMPATIBLE`）；UI 同步提示与禁用执行。
+- **执行与数据保护**：更新不本地构建、不创建/重建/删除 D1、不重置工作台密码、不写入或清除 Secrets/AI Key、不修改未选中组件、不执行 Git 操作。仅在目标版本存在待执行迁移且选择/依赖通过时，先执行远程 D1 迁移，再从已校验 Release Bundle 解压临时目录执行 `wrangler deploy --config`（`no_bundle: true`、`keep_vars: true` 保留现有 Worker Secrets、复用现有 database_id），随后线上验证并读取最终版本；临时文件在 finally 清理。
+- **UI/API 与结果**：本地服务新增 `/api/update/plan|execute|cancel`，沿用本地 Token/Origin/CSP/`no-store`/内存敏感输入/取消/pagehide 清理，无浏览器存储/第三方资源。计划展示当前/目标版本、Release Notes、组件变化/必需状态与原因、已选/必须同步组件、依赖规则、迁移 SQL 预览/影响、操作/不操作清单与警告；用户显式确认后执行，逐组件返回 `updated/no-update/skipped/failed`、最终版本、线上验证逐项检查与失败原因。
+- **验证边界**：部署向导 16 个测试文件/129 项测试通过（Mock/fake/jsdom/本地服务），typecheck/build/目标 ESLint/Prettier 通过；未执行真实 GitHub Release 拉取、真实 Cloudflare 更新、真实线上验证或 Git add/commit/push。真实环境验证前需确认目标 Release Manifest 已发布且版本/数据库/Worker 名称匹配。

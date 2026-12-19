@@ -7,6 +7,7 @@ import {
 } from "./artifact.js";
 import { parseChecksums, verifyChecksum } from "./checksums.js";
 import { ReleaseError } from "./errors.js";
+import { assertManifestMatchesRelease, parseReleaseManifest } from "./manifest.js";
 import type { ReleaseManifest, VerifiedReleaseBundle } from "./types.js";
 
 export const RELEASE_REPOSITORY = {
@@ -34,6 +35,7 @@ const DEFAULT_MAX_CHECKSUMS_BYTES = 64 * 1024;
 const DEFAULT_MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_BUNDLE_BYTES = 128 * 1024 * 1024;
 const DEFAULT_MAX_WIZARD_BYTES = 256 * 1024 * 1024;
+const MAX_RELEASE_NOTES_LENGTH = 20_000;
 
 export interface GitHubReleaseAsset {
   readonly name: string;
@@ -73,6 +75,41 @@ export interface DownloadedRelease {
   readonly bundle: VerifiedReleaseBundle;
   readonly checksums: ReadonlyMap<string, string>;
   readonly wizard?: Uint8Array;
+}
+
+export interface LatestReleaseInfo {
+  readonly tag: string;
+  readonly version: string;
+  readonly commitSha: string;
+  /** Release notes from the GitHub Release body, bounded and never rendered as HTML. */
+  readonly notes: string;
+}
+
+export interface LatestReleaseOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly token?: string;
+  readonly timeoutMs?: number;
+  readonly maxRedirects?: number;
+  readonly maxMetadataBytes?: number;
+}
+
+export interface ReleaseManifestDownloadOptions {
+  readonly tag: string;
+  readonly version: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly token?: string;
+  readonly timeoutMs?: number;
+  readonly maxRedirects?: number;
+  readonly maxChecksumsBytes?: number;
+  readonly maxManifestBytes?: number;
+}
+
+interface StableReleaseMetadata {
+  readonly tag: string;
+  readonly version: string;
+  readonly notes: string;
+  readonly targetCommitish?: string;
+  readonly assets: readonly GitHubReleaseAsset[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -346,6 +383,210 @@ export function parseGitHubRelease(input: unknown, expected: ReleaseExpectation)
     ...(typeof targetCommitish === "string" ? { target_commitish: targetCommitish } : {}),
     assets: parsedAssets,
   };
+}
+
+function parseStableReleaseMetadata(input: unknown): StableReleaseMetadata {
+  if (!isRecord(input)) {
+    throw new ReleaseError("RELEASE_INVALID", "Invalid GitHub release metadata");
+  }
+  const {
+    tag_name: tagName,
+    draft,
+    prerelease,
+    target_commitish: targetCommitish,
+    assets,
+    body,
+  } = input;
+  if (draft !== false || prerelease !== false) {
+    throw new ReleaseError("RELEASE_INVALID", "Only formal stable releases are supported");
+  }
+  if (typeof tagName !== "string" || !tagName.startsWith("v")) {
+    throw new ReleaseError("RELEASE_INVALID", "GitHub release tag is invalid");
+  }
+  const version = tagName.slice(1);
+  if (!VERSION_PATTERN.test(version)) {
+    throw new ReleaseError("RELEASE_INVALID", "GitHub release tag is invalid");
+  }
+  if (!Array.isArray(assets)) {
+    throw new ReleaseError("RELEASE_INVALID", "Invalid GitHub release assets");
+  }
+  const requiredNames = new Set([
+    RELEASE_CHECKSUMS_FILE,
+    RELEASE_MANIFEST_FILE,
+    bundleFileName(version),
+    RELEASE_WIZARD_FILE,
+  ]);
+  const parsedAssets: GitHubReleaseAsset[] = [];
+  const seen = new Set<string>();
+  for (const item of assets) {
+    if (!isRecord(item)) {
+      throw new ReleaseError("RELEASE_INVALID", "Invalid GitHub release asset");
+    }
+    const { name, size, browser_download_url: downloadUrl } = item;
+    if (
+      typeof name !== "string" ||
+      !requiredNames.has(name) ||
+      seen.has(name) ||
+      typeof size !== "number" ||
+      !Number.isInteger(size) ||
+      size < 0 ||
+      typeof downloadUrl !== "string"
+    ) {
+      throw new ReleaseError("RELEASE_INVALID", "Unexpected GitHub release asset");
+    }
+    const asset: GitHubReleaseAsset = { name, size, browser_download_url: downloadUrl };
+    assertAssetDownloadUrl(asset, tagName);
+    seen.add(name);
+    parsedAssets.push(asset);
+  }
+  if (seen.size !== requiredNames.size) {
+    throw new ReleaseError("RELEASE_INVALID", "GitHub release is missing required assets");
+  }
+  const notes = typeof body === "string" ? body.slice(0, MAX_RELEASE_NOTES_LENGTH) : "";
+  return {
+    tag: tagName,
+    version,
+    notes,
+    ...(typeof targetCommitish === "string" ? { targetCommitish } : {}),
+    assets: parsedAssets,
+  };
+}
+
+async function resolveReleaseCommitSha(
+  fetchImpl: typeof fetch,
+  tag: string,
+  options: {
+    readonly token?: string;
+    readonly timeoutMs: number;
+    readonly maxRedirects: number;
+  },
+): Promise<string> {
+  const data = await fetchJson(fetchImpl, new URL(apiUrl(`commits/${encodeURIComponent(tag)}`)), {
+    ...(options.token !== undefined ? { token: options.token } : {}),
+    timeoutMs: options.timeoutMs,
+    maxRedirects: options.maxRedirects,
+    maxBytes: DEFAULT_MAX_METADATA_BYTES,
+    label: "Release commit",
+  });
+  if (!isRecord(data) || typeof data.sha !== "string" || !COMMIT_PATTERN.test(data.sha)) {
+    throw new ReleaseError("RELEASE_INVALID", "Invalid release commit metadata");
+  }
+  return data.sha;
+}
+
+export async function fetchLatestStableRelease(
+  options: LatestReleaseOptions = {},
+): Promise<LatestReleaseInfo> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const shared = {
+    ...(options.token !== undefined ? { token: options.token } : {}),
+    timeoutMs,
+    maxRedirects,
+  };
+  const data = await fetchJson(fetchImpl, new URL(apiUrl("releases/latest")), {
+    ...shared,
+    maxBytes: options.maxMetadataBytes ?? DEFAULT_MAX_METADATA_BYTES,
+    label: "Latest GitHub release",
+  });
+  const metadata = parseStableReleaseMetadata(data);
+  const commitSha = await resolveReleaseCommitSha(fetchImpl, metadata.tag, shared);
+  if (
+    metadata.targetCommitish !== undefined &&
+    COMMIT_PATTERN.test(metadata.targetCommitish) &&
+    metadata.targetCommitish.toLowerCase() !== commitSha.toLowerCase()
+  ) {
+    throw new ReleaseError("RELEASE_INVALID", "GitHub release commit does not match");
+  }
+  return {
+    tag: metadata.tag,
+    version: metadata.version,
+    commitSha,
+    notes: metadata.notes,
+  };
+}
+
+export async function downloadReleaseManifest(
+  options: ReleaseManifestDownloadOptions,
+): Promise<ReleaseManifest> {
+  if (
+    typeof options.version !== "string" ||
+    !VERSION_PATTERN.test(options.version) ||
+    options.tag !== `v${options.version}`
+  ) {
+    throw new ReleaseError("RELEASE_INVALID", "Release tag and version are inconsistent");
+  }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const shared = {
+    ...(options.token !== undefined ? { token: options.token } : {}),
+    timeoutMs,
+    maxRedirects,
+  };
+  const data = await fetchJson(
+    fetchImpl,
+    new URL(apiUrl(`releases/tags/${encodeURIComponent(options.tag)}`)),
+    {
+      ...shared,
+      maxBytes: DEFAULT_MAX_METADATA_BYTES,
+      label: "GitHub release",
+    },
+  );
+  const metadata = parseStableReleaseMetadata(data);
+  if (metadata.tag !== options.tag || metadata.version !== options.version) {
+    throw new ReleaseError("RELEASE_INVALID", "GitHub release tag does not match");
+  }
+  const assets = new Map(metadata.assets.map((asset) => [asset.name, asset]));
+  const getAsset = (name: string): GitHubReleaseAsset => {
+    const asset = assets.get(name);
+    if (asset === undefined) {
+      throw new ReleaseError("RELEASE_INVALID", "GitHub release is missing required assets");
+    }
+    return asset;
+  };
+  const checksumsBytes = await downloadAsset(
+    fetchImpl,
+    getAsset(RELEASE_CHECKSUMS_FILE),
+    options.tag,
+    options.maxChecksumsBytes ?? DEFAULT_MAX_CHECKSUMS_BYTES,
+    { ...shared, label: "Release checksums" },
+  );
+  let checksums: ReadonlyMap<string, string>;
+  try {
+    checksums = parseChecksums(new TextDecoder("utf-8", { fatal: true }).decode(checksumsBytes));
+  } catch (error) {
+    if (error instanceof ReleaseError) {
+      throw error;
+    }
+    throw new ReleaseError("RELEASE_INVALID", "Invalid checksums file");
+  }
+  const manifestBytes = await downloadAsset(
+    fetchImpl,
+    getAsset(RELEASE_MANIFEST_FILE),
+    options.tag,
+    options.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES,
+    { ...shared, label: "Release manifest" },
+  );
+  verifyChecksum(checksums, RELEASE_MANIFEST_FILE, manifestBytes);
+  let manifestInput: unknown;
+  try {
+    manifestInput = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes));
+  } catch {
+    throw new ReleaseError("RELEASE_MANIFEST_INVALID", "Release manifest is not valid JSON");
+  }
+  const manifest = parseReleaseManifest(manifestInput);
+  assertManifestMatchesRelease(manifest, {
+    tag: options.tag,
+    version: options.version,
+  });
+  await verifyReleaseCommit(
+    fetchImpl,
+    { tag: options.tag, version: options.version, commitSha: manifest.commitSha },
+    shared,
+  );
+  return manifest;
 }
 
 export async function verifyReleaseCommit(

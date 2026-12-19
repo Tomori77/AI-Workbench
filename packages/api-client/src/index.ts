@@ -3,6 +3,7 @@ import {
   aiChatResponseSchema,
   aiModelListResponseSchema,
   aiProviderListResponseSchema,
+  aiSettingsStatusSchema,
   aiSseEventSchema,
   apiErrorResponseSchema,
   authSessionResponseSchema,
@@ -12,6 +13,8 @@ import {
   type AiChatResponse,
   type AiModelListResponse,
   type AiProviderListResponse,
+  type AiSettingsStatus,
+  type AiSettingsUpdateRequest,
   type AiSseEvent,
   type ApiErrorCode,
   type AuthSessionResponse,
@@ -41,6 +44,8 @@ export type {
   AiChatResponse,
   AiModelListResponse,
   AiProviderListResponse,
+  AiSettingsStatus,
+  AiSettingsUpdateRequest,
   AiSseEvent,
 } from "@ai-os/shared";
 
@@ -107,6 +112,12 @@ export interface AiClient {
   streamChat(request: AiChatRequest, options?: ApiRequestOptions): AsyncIterable<AiSseEvent>;
 }
 
+export interface AiSettingsClient {
+  get(options?: ApiRequestOptions): Promise<AiSettingsStatus>;
+  update(input: AiSettingsUpdateRequest, options?: ApiRequestOptions): Promise<AiSettingsStatus>;
+  clear(options?: ApiRequestOptions): Promise<AiSettingsStatus>;
+}
+
 export interface ApiClient {
   readonly system: {
     health(): Promise<HealthResponse>;
@@ -117,6 +128,9 @@ export interface ApiClient {
     logout(): Promise<LogoutResponse>;
   };
   readonly ai: AiClient;
+  readonly settings: {
+    readonly ai: AiSettingsClient;
+  };
 }
 
 function errorFromPayload(payload: unknown, status: number): ApiClientError {
@@ -405,6 +419,78 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
           }
           throw error;
         }
+      },
+    },
+    settings: {
+      ai: {
+        async get(requestOptions: ApiRequestOptions = {}): Promise<AiSettingsStatus> {
+          const signal = requestOptions.signal;
+          const response = await request(`${API_BASE_PATH}/settings/ai`, {
+            headers: { accept: "application/json" },
+            ...(signal !== undefined ? { signal } : {}),
+          });
+          const payload = await readJsonPayload(response, signal);
+
+          if (response.ok) {
+            const parsed = aiSettingsStatusSchema.safeParse(payload);
+            if (parsed.success) {
+              return parsed.data;
+            }
+            throw new ApiClientError({
+              message: "Invalid AI settings response",
+              status: response.status,
+            });
+          }
+          throw errorFromPayload(payload, response.status);
+        },
+
+        async update(
+          input: AiSettingsUpdateRequest,
+          requestOptions: ApiRequestOptions = {},
+        ): Promise<AiSettingsStatus> {
+          const signal = requestOptions.signal;
+          const response = await request(`${API_BASE_PATH}/settings/ai`, {
+            method: "PUT",
+            headers: { accept: "application/json", "content-type": "application/json" },
+            body: JSON.stringify(input),
+            ...(signal !== undefined ? { signal } : {}),
+          });
+          const payload = await readJsonPayload(response, signal);
+
+          if (response.ok) {
+            const parsed = aiSettingsStatusSchema.safeParse(payload);
+            if (parsed.success) {
+              return parsed.data;
+            }
+            throw new ApiClientError({
+              message: "Invalid AI settings response",
+              status: response.status,
+            });
+          }
+          throw errorFromPayload(payload, response.status);
+        },
+
+        async clear(requestOptions: ApiRequestOptions = {}): Promise<AiSettingsStatus> {
+          const signal = requestOptions.signal;
+          const response = await request(`${API_BASE_PATH}/settings/ai`, {
+            method: "DELETE",
+            headers: { accept: "application/json" },
+            ...(signal !== undefined ? { signal } : {}),
+          });
+          const payload = await readJsonPayload(response, signal);
+
+          if (response.ok) {
+            const parsed = aiSettingsStatusSchema.safeParse(payload);
+            if (parsed.success) {
+              return parsed.data;
+            }
+            throw new ApiClientError({
+              message: "Invalid AI settings response",
+              status: response.status,
+            });
+          }
+          throw errorFromPayload(payload, response.status);
+        },
       },
     },
   };

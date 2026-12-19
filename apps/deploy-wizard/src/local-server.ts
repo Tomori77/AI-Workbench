@@ -12,12 +12,19 @@ import type {
   DeploymentPlan,
   DeploymentRequest,
   DeploymentResult,
+  UpdateApproval,
+  UpdateComponentId,
+  UpdatePlan,
+  UpdateResult,
 } from "./types.js";
 
 export interface LocalDeploymentExecutor {
   preparePlan(request: DeploymentRequest): Promise<DeploymentPlan>;
   confirmAndExecute(approval: DeploymentApproval): Promise<DeploymentResult>;
   cancelPendingPlan(): void;
+  prepareUpdatePlan?(request: DeploymentRequest): Promise<UpdatePlan>;
+  confirmAndExecuteUpdate?(approval: UpdateApproval): Promise<UpdateResult>;
+  cancelPendingUpdatePlan?(): void;
 }
 
 export interface EmbeddedStaticAsset {
@@ -194,22 +201,25 @@ function statusForError(error: DeploymentError): number {
   }
   switch (error.code) {
     case "INVALID_INPUT":
+    case "CONFIRMATION_REQUIRED":
+    case "UPDATE_SELECTION_INVALID":
+    case "UPDATE_INCOMPATIBLE":
       return 400;
     case "PLAN_NOT_FOUND":
     case "PLAN_MISMATCH":
+    case "RESOURCE_CONFLICT":
+    case "UPDATE_NOT_AVAILABLE":
       return 409;
     case "NOT_IMPLEMENTED":
       return 501;
-    case "CONFIRMATION_REQUIRED":
-      return 400;
     case "TOKEN_INVALID":
     case "ACCOUNT_ACCESS_DENIED":
       return 400;
-    case "RESOURCE_CONFLICT":
-      return 409;
     case "CLOUDFLARE_API_ERROR":
     case "WORKERS_DEV_SUBDOMAIN_UNAVAILABLE":
     case "WORKSPACE_ERROR":
+    case "UPDATE_CHECK_FAILED":
+    case "DEPLOYED_VERSION_UNAVAILABLE":
       return 502;
     default:
       return 500;
@@ -334,6 +344,34 @@ function parseDeployRequest(body: Record<string, unknown>): {
   };
 }
 
+function parseUpdateExecuteRequest(body: Record<string, unknown>): UpdateApproval {
+  const { planId, confirmed, selectedComponents } = body;
+  if (typeof planId !== "string" || planId.length === 0) {
+    throw new DeploymentError("INVALID_INPUT", "planId is required");
+  }
+  if (typeof confirmed !== "boolean") {
+    throw new DeploymentError("INVALID_INPUT", "confirmed must be a boolean");
+  }
+  const allowed: readonly UpdateComponentId[] = ["worker", "assets", "migrations"];
+  if (
+    !Array.isArray(selectedComponents) ||
+    !selectedComponents.every(
+      (item): item is UpdateComponentId =>
+        typeof item === "string" && allowed.includes(item as UpdateComponentId),
+    )
+  ) {
+    throw new DeploymentError(
+      "INVALID_INPUT",
+      "selectedComponents must contain only worker, assets, and migrations",
+    );
+  }
+  return {
+    planId,
+    confirmed,
+    selectedComponents: selectedComponents as UpdateComponentId[],
+  };
+}
+
 export async function startLocalExecutorServer(
   options: LocalExecutorServerOptions,
 ): Promise<LocalExecutorServer> {
@@ -374,6 +412,9 @@ export async function startLocalExecutorServer(
         path === "/api/plan" ||
         path === "/api/deploy" ||
         path === "/api/cancel" ||
+        path === "/api/update/plan" ||
+        path === "/api/update/execute" ||
+        path === "/api/update/cancel" ||
         path === "/api/shutdown";
       if (!isKnownPath) {
         sendError(response, 404, "NOT_FOUND", "Not found");
@@ -414,6 +455,37 @@ export async function startLocalExecutorServer(
         const approval = parseDeployRequest(body);
         const result = await options.executor.confirmAndExecute(approval);
         sendJson(response, 200, { result });
+        return;
+      }
+      if (path === "/api/update/plan") {
+        const prepareUpdatePlan = options.executor.prepareUpdatePlan;
+        if (prepareUpdatePlan === undefined) {
+          throw new DeploymentError(
+            "NOT_IMPLEMENTED",
+            "Version update is not available in this executor",
+          );
+        }
+        const requestData = parsePlanRequest(body);
+        const plan = await prepareUpdatePlan.call(options.executor, requestData);
+        sendJson(response, 200, { plan });
+        return;
+      }
+      if (path === "/api/update/execute") {
+        const confirmAndExecuteUpdate = options.executor.confirmAndExecuteUpdate;
+        if (confirmAndExecuteUpdate === undefined) {
+          throw new DeploymentError(
+            "NOT_IMPLEMENTED",
+            "Version update is not available in this executor",
+          );
+        }
+        const approval = parseUpdateExecuteRequest(body);
+        const result = await confirmAndExecuteUpdate.call(options.executor, approval);
+        sendJson(response, 200, { result });
+        return;
+      }
+      if (path === "/api/update/cancel") {
+        options.executor.cancelPendingUpdatePlan?.();
+        sendJson(response, 200, { ok: true });
         return;
       }
       options.executor.cancelPendingPlan();
@@ -460,6 +532,7 @@ export async function startLocalExecutorServer(
     port,
     close: async () => {
       options.executor.cancelPendingPlan();
+      options.executor.cancelPendingUpdatePlan?.();
       await new Promise<void>((resolvePromise) => {
         server.close(() => resolvePromise());
         server.closeAllConnections?.();

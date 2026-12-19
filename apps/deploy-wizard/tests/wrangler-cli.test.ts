@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -16,6 +16,7 @@ import {
   TEST_WORKBENCH_PASSWORD,
   expectSafeDeploymentError,
 } from "./fakes.js";
+import { addMigration, createVersionedManifest, TARGET_VERSION } from "./update-fixtures.js";
 
 const project = resolveProjectPaths(resolveDefaultRepoRoot());
 
@@ -298,5 +299,303 @@ describe("WranglerCliAdapter", () => {
       { code: "SECRET_SET_FAILED", secrets: [secretValue, TEST_API_TOKEN] },
     );
     expect(secretError.step).toBe("secrets");
+  });
+
+  it("applies release migrations from the verified bundle using the existing database ID", async () => {
+    const migrationSql = "CREATE TABLE notes (id TEXT PRIMARY KEY);\n";
+    const added = addMigration(
+      createVersionedManifest(TARGET_VERSION),
+      "0002_notes.sql",
+      migrationSql,
+    );
+    const manifest = added.manifest;
+    const migrations = new Map<string, Uint8Array>([
+      ["0001_init.sql", new TextEncoder().encode("CREATE TABLE items (id TEXT PRIMARY KEY);\n")],
+      ["0002_notes.sql", added.bytes],
+    ]);
+    const commands: CapturedCommand[] = [];
+    let writtenMigration: string | undefined;
+    let migrationsDir: string | undefined;
+    const runner: CommandRunner = async (request) => {
+      const configIndex = request.args.indexOf("--config");
+      const configPath = configIndex >= 0 ? request.args[configIndex + 1] : undefined;
+      const configText =
+        configPath !== undefined && existsSync(configPath)
+          ? readFileSync(configPath, "utf8")
+          : undefined;
+      const config =
+        configText !== undefined ? (JSON.parse(configText) as Record<string, unknown>) : undefined;
+      commands.push({ request, configPath, config, configText });
+      const d1 = config?.d1_databases as Array<{ migrations_dir?: string }> | undefined;
+      migrationsDir = d1?.[0]?.migrations_dir;
+      if (migrationsDir !== undefined) {
+        writtenMigration = readFileSync(join(migrationsDir, "0002_notes.sql"), "utf8");
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const adapter = createAdapter(runner);
+    const applied = await adapter.applyReleaseMigrations({
+      accountId: TEST_ACCOUNT_ID,
+      apiToken: TEST_API_TOKEN,
+      workerName: "personal-ai-os",
+      databaseId: "existing-db-id",
+      manifest,
+      migrations,
+    });
+
+    expect(applied).toEqual(["0001_init.sql", "0002_notes.sql"]);
+    expect(writtenMigration).toBe(migrationSql);
+    expect(migrationsDir).toBeDefined();
+    expect(existsSync(migrationsDir ?? "")).toBe(false);
+    expect(commands).toHaveLength(1);
+    const captured = commands[0];
+    if (captured === undefined) {
+      throw new Error("missing command");
+    }
+    expect(captured.request.args).toEqual([
+      "/virtual/wrangler.js",
+      "d1",
+      "migrations",
+      "apply",
+      "personal-ai-os-db",
+      "--remote",
+      "--config",
+      captured.configPath,
+    ]);
+    expect(captured.request.env).toMatchObject({
+      CLOUDFLARE_API_TOKEN: TEST_API_TOKEN,
+      CLOUDFLARE_ACCOUNT_ID: TEST_ACCOUNT_ID,
+      CI: "true",
+    });
+    expect(captured.config).toMatchObject({
+      name: "personal-ai-os",
+      d1_databases: [
+        {
+          binding: "DB",
+          database_name: "personal-ai-os-db",
+          database_id: "existing-db-id",
+        },
+      ],
+    });
+    expect(captured.configText).not.toContain(TEST_API_TOKEN);
+    expect(captured.configText).not.toContain(TEST_ACCOUNT_ID);
+
+    const failing = createRunner(() => ({
+      exitCode: 1,
+      stdout: `raw output ${TEST_API_TOKEN}`,
+      stderr: "raw stderr",
+    }));
+    const migrationError = await expectSafeDeploymentError(
+      () =>
+        createAdapter(failing.runner).applyReleaseMigrations({
+          accountId: TEST_ACCOUNT_ID,
+          apiToken: TEST_API_TOKEN,
+          workerName: "personal-ai-os",
+          databaseId: "existing-db-id",
+          manifest,
+          migrations,
+        }),
+      { code: "MIGRATIONS_FAILED", secrets: [TEST_API_TOKEN] },
+    );
+    expect(migrationError.step).toBe("migrations");
+    expect(existsSync(dirname(failing.commands[0]?.configPath ?? ""))).toBe(false);
+
+    const firstMigration = manifest.migrations[0];
+    if (firstMigration === undefined) {
+      throw new Error("missing fixture migration");
+    }
+    const unsafeManifest = {
+      ...manifest,
+      migrations: [{ ...firstMigration, name: "../escape.sql" }],
+    };
+    await expectSafeDeploymentError(
+      () =>
+        adapter.applyReleaseMigrations({
+          accountId: TEST_ACCOUNT_ID,
+          apiToken: TEST_API_TOKEN,
+          workerName: "personal-ai-os",
+          databaseId: "existing-db-id",
+          manifest: unsafeManifest,
+          migrations: new Map([["../escape.sql", new TextEncoder().encode("bad")]]),
+        }),
+      { code: "WORKSPACE_ERROR" },
+    );
+  });
+
+  it("deploys a verified release bundle with keep_vars and without rewriting secrets", async () => {
+    const manifest = createVersionedManifest(TARGET_VERSION);
+    const workerBytes = new TextEncoder().encode(
+      'export default { fetch() { return new Response("v0.2"); } };\n',
+    );
+    const assetBytes = new TextEncoder().encode("<!doctype html><title>v0.2</title>\n");
+    const commands: CapturedCommand[] = [];
+    let mainContent: string | undefined;
+    let assetContent: string | undefined;
+    let tempDir: string | undefined;
+    const runner: CommandRunner = async (request) => {
+      const configIndex = request.args.indexOf("--config");
+      const configPath = configIndex >= 0 ? request.args[configIndex + 1] : undefined;
+      const configText =
+        configPath !== undefined && existsSync(configPath)
+          ? readFileSync(configPath, "utf8")
+          : undefined;
+      const config =
+        configText !== undefined ? (JSON.parse(configText) as Record<string, unknown>) : undefined;
+      commands.push({ request, configPath, config, configText });
+      if (configPath !== undefined) {
+        tempDir = dirname(configPath);
+      }
+      const main = config?.main;
+      if (typeof main === "string" && existsSync(main)) {
+        mainContent = readFileSync(main, "utf8");
+      }
+      const assets = config?.assets as { directory?: string } | undefined;
+      if (typeof assets?.directory === "string") {
+        const indexPath = join(assets.directory, "index.html");
+        if (existsSync(indexPath)) {
+          assetContent = readFileSync(indexPath, "utf8");
+        }
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const adapter = createAdapter(runner);
+    await adapter.deployRelease({
+      accountId: TEST_ACCOUNT_ID,
+      apiToken: TEST_API_TOKEN,
+      workerName: "personal-ai-os",
+      databaseName: "personal-ai-os-db",
+      databaseId: "existing-db-id",
+      origin: "https://personal-ai-os.test.workers.dev",
+      manifest,
+      bundle: {
+        manifest,
+        workerModules: new Map([["worker.js", workerBytes]]),
+        assets: new Map([["/index.html", assetBytes]]),
+        migrations: new Map(),
+      },
+      vars: {
+        LOG_LEVEL: "debug",
+        APP_VERSION: "9.9.9",
+        CORS_ORIGINS: "https://should-be-overridden.example",
+      },
+    });
+
+    expect(mainContent).toBe(new TextDecoder().decode(workerBytes));
+    expect(assetContent).toBe(new TextDecoder().decode(assetBytes));
+    expect(tempDir).toBeDefined();
+    expect(existsSync(tempDir ?? "")).toBe(false);
+    expect(commands).toHaveLength(1);
+    const captured = commands[0];
+    if (captured === undefined) {
+      throw new Error("missing command");
+    }
+    expect(captured.request.args).toEqual([
+      "/virtual/wrangler.js",
+      "deploy",
+      "--config",
+      captured.configPath,
+    ]);
+    expect(captured.request.env).toMatchObject({
+      CLOUDFLARE_API_TOKEN: TEST_API_TOKEN,
+      CLOUDFLARE_ACCOUNT_ID: TEST_ACCOUNT_ID,
+      CI: "true",
+    });
+    expect(captured.config).toMatchObject({
+      name: "personal-ai-os",
+      compatibility_date: manifest.worker.compatibility_date,
+      compatibility_flags: [...manifest.worker.compatibility_flags],
+      no_bundle: true,
+      keep_vars: true,
+      assets: {
+        not_found_handling: manifest.assets.config.not_found_handling,
+        run_worker_first: manifest.assets.config.run_worker_first,
+      },
+      d1_databases: [
+        {
+          binding: "DB",
+          database_name: "personal-ai-os-db",
+          database_id: "existing-db-id",
+        },
+      ],
+      vars: {
+        APP_VERSION: TARGET_VERSION,
+        CORS_ORIGINS: "https://personal-ai-os.test.workers.dev",
+        LOG_LEVEL: "debug",
+      },
+    });
+    expect(captured.configText).not.toContain(TEST_API_TOKEN);
+    expect(captured.configText).not.toContain(TEST_ACCOUNT_ID);
+    expect(captured.configText).not.toContain(TEST_WORKBENCH_PASSWORD);
+    expect(JSON.stringify(captured.config)).not.toContain("WORKBENCH_PASSWORD_HASH");
+
+    const failing = createRunner(() => ({
+      exitCode: 1,
+      stdout: `raw deploy output ${TEST_API_TOKEN}`,
+      stderr: "raw stderr",
+    }));
+    const deployError = await expectSafeDeploymentError(
+      () =>
+        createAdapter(failing.runner).deployRelease({
+          accountId: TEST_ACCOUNT_ID,
+          apiToken: TEST_API_TOKEN,
+          workerName: "personal-ai-os",
+          databaseName: "personal-ai-os-db",
+          databaseId: "existing-db-id",
+          origin: "https://personal-ai-os.test.workers.dev",
+          manifest,
+          bundle: {
+            manifest,
+            workerModules: new Map([["worker.js", workerBytes]]),
+            assets: new Map([["/index.html", assetBytes]]),
+            migrations: new Map(),
+          },
+        }),
+      { code: "DEPLOY_FAILED", secrets: [TEST_API_TOKEN] },
+    );
+    expect(deployError.step).toBe("deploy");
+    expect(existsSync(dirname(failing.commands[0]?.configPath ?? ""))).toBe(false);
+
+    await expectSafeDeploymentError(
+      () =>
+        adapter.deployRelease({
+          accountId: TEST_ACCOUNT_ID,
+          apiToken: TEST_API_TOKEN,
+          workerName: "personal-ai-os",
+          databaseName: "personal-ai-os-db",
+          databaseId: "existing-db-id",
+          origin: "https://personal-ai-os.test.workers.dev",
+          manifest,
+          bundle: {
+            manifest,
+            workerModules: new Map([["worker.js", workerBytes]]),
+            assets: new Map([["/index.html", assetBytes]]),
+            migrations: new Map(),
+          },
+          vars: { DEEPSEEK_API_KEY: "forbidden-secret-value" },
+        }),
+      { code: "INVALID_INPUT" },
+    );
+
+    await expectSafeDeploymentError(
+      () =>
+        adapter.deployRelease({
+          accountId: TEST_ACCOUNT_ID,
+          apiToken: TEST_API_TOKEN,
+          workerName: "personal-ai-os",
+          databaseName: "personal-ai-os-db",
+          databaseId: "existing-db-id",
+          origin: "https://personal-ai-os.test.workers.dev",
+          manifest: { ...manifest, worker: { ...manifest.worker, main_module: "../escape.js" } },
+          bundle: {
+            manifest,
+            workerModules: new Map([["worker.js", workerBytes]]),
+            assets: new Map([["/index.html", assetBytes]]),
+            migrations: new Map(),
+          },
+        }),
+      { code: "WORKSPACE_ERROR" },
+    );
   });
 });

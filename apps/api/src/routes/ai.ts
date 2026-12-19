@@ -472,6 +472,7 @@ function handleRouteFailure(
 
 export interface AiRoutesDependencies {
   readonly ai?: AiService;
+  readonly resolveAi?: () => Promise<AiService | undefined>;
   readonly logger: Logger;
   readonly chatLimits?: Partial<AiChatLimits>;
 }
@@ -479,11 +480,26 @@ export interface AiRoutesDependencies {
 export function createAiRoutes(deps: AiRoutesDependencies): Hono {
   const limits: AiChatLimits = { ...DEFAULT_AI_CHAT_LIMITS, ...deps.chatLimits };
   const requestSchema = createAiChatRequestSchema(limits);
-  const ai = deps.ai;
   const logger = deps.logger;
   const routes = new Hono();
 
-  routes.get("/providers", (c) => {
+  const resolveAi = async (): Promise<AiService | undefined> => {
+    if (deps.resolveAi === undefined) {
+      return deps.ai;
+    }
+    try {
+      return await deps.resolveAi();
+    } catch {
+      logger.warn(
+        { aiErrorCode: "CONFIG", phase: "resolve" },
+        "AI configuration resolution failed",
+      );
+      return undefined;
+    }
+  };
+
+  routes.get("/providers", async (c) => {
+    const ai = await resolveAi();
     if (ai === undefined) {
       const body: AiProviderListResponse = { configured: false, providers: [] };
       return c.json(body);
@@ -499,7 +515,8 @@ export function createAiRoutes(deps: AiRoutesDependencies): Hono {
     }
   });
 
-  routes.get("/models", (c) => {
+  routes.get("/models", async (c) => {
+    const ai = await resolveAi();
     if (ai === undefined) {
       const body: AiModelListResponse = { configured: false, models: [] };
       return c.json(body);
@@ -517,6 +534,7 @@ export function createAiRoutes(deps: AiRoutesDependencies): Hono {
 
   routes.post("/chat", async (c) => {
     const request = await readChatRequest(c, requestSchema, limits.maxRequestBytes);
+    const ai = await resolveAi();
     if (ai === undefined) {
       return sendAiError(c, {
         status: 503,

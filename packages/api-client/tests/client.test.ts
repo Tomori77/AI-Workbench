@@ -147,4 +147,53 @@ describe("createApiClient", () => {
       credentials: "include",
     });
   });
+
+  it("reads, updates, and clears AI settings with credentials included", async () => {
+    const unconfigured = {
+      provider: "deepseek",
+      configured: false,
+      baseUrl: "https://api.deepseek.com",
+      models: ["deepseek-chat"],
+      updatedAt: null,
+    } as const;
+    const configured = {
+      ...unconfigured,
+      configured: true,
+      updatedAt: new Date().toISOString(),
+    } as const;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(unconfigured))
+      .mockResolvedValueOnce(jsonResponse(configured))
+      .mockResolvedValueOnce(jsonResponse(unconfigured));
+    const client = createApiClient({ fetch: fetchMock });
+
+    await expect(client.settings.ai.get()).resolves.toEqual(unconfigured);
+    await expect(
+      client.settings.ai.update({
+        apiKey: "sk-test",
+        baseUrl: "https://api.deepseek.com",
+        models: ["deepseek-chat"],
+      }),
+    ).resolves.toEqual(configured);
+    await expect(client.settings.ai.clear()).resolves.toEqual(unconfigured);
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/settings/ai");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ credentials: "include" });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/v1/settings/ai");
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+      method: "PUT",
+      credentials: "include",
+      body: JSON.stringify({
+        apiKey: "sk-test",
+        baseUrl: "https://api.deepseek.com",
+        models: ["deepseek-chat"],
+      }),
+    });
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/v1/settings/ai");
+    expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({
+      method: "DELETE",
+      credentials: "include",
+    });
+  });
 });

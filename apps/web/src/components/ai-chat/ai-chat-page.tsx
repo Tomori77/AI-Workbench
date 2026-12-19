@@ -56,7 +56,10 @@ export function AiChatPage({ onUnauthorized }: AiChatPageProps) {
       </section>
 
       {unconfigured ? (
-        <AiChatNotice tone="warning" message="AI 服务未配置，请先在服务端完成 AI Provider 配置。" />
+        <AiChatNotice
+          tone="warning"
+          message="AI 服务未配置，请先在「设置」中完成 AI Provider 配置。"
+        />
       ) : null}
       {visibleCatalogError !== null ? (
         <AiChatNotice

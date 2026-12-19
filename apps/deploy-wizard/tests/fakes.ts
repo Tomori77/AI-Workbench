@@ -1,18 +1,25 @@
 import { DeploymentError } from "../src/errors.js";
+import type { DownloadedRelease, LatestReleaseInfo } from "../src/release/github-release.js";
+import type { ReleaseManifest, VerifiedReleaseBundle } from "../src/release/types.js";
 import type {
   CloudflareAccount,
   CloudflareApiContext,
   CloudflareApiPort,
   D1DatabaseResource,
+  DeployedVersionInput,
+  DeployedVersionPort,
   LocalWorkspaceInspection,
   OnlineVerificationInput,
   OnlineVerificationResult,
   OnlineVerifierPort,
+  ReleaseCatalogPort,
   TokenVerification,
   WorkerResource,
   WranglerDeployInput,
   WranglerMigrationInput,
   WranglerPort,
+  WranglerReleaseDeployInput,
+  WranglerReleaseMigrationInput,
   WranglerSecretInput,
 } from "../src/types.js";
 
@@ -135,6 +142,8 @@ export interface MockWranglerOptions {
   readonly migrationsError?: Error;
   readonly deployError?: Error;
   readonly secretErrors?: Readonly<Record<string, Error>>;
+  readonly releaseMigrationsError?: Error;
+  readonly releaseDeployError?: Error;
 }
 
 export class MockWrangler implements WranglerPort {
@@ -145,10 +154,14 @@ export class MockWrangler implements WranglerPort {
   migrationInputs: WranglerMigrationInput[] = [];
   deployInputs: WranglerDeployInput[] = [];
   secretInputs: WranglerSecretInput[] = [];
+  releaseMigrationInputs: WranglerReleaseMigrationInput[] = [];
+  releaseDeployInputs: WranglerReleaseDeployInput[] = [];
   readonly buildError: Error | undefined;
   readonly migrationsError: Error | undefined;
   readonly deployError: Error | undefined;
   readonly secretErrors: Readonly<Record<string, Error>>;
+  readonly releaseMigrationsError: Error | undefined;
+  readonly releaseDeployError: Error | undefined;
 
   constructor(options: MockWranglerOptions = {}) {
     this.log = options.log;
@@ -157,6 +170,8 @@ export class MockWrangler implements WranglerPort {
     this.migrationsError = options.migrationsError;
     this.deployError = options.deployError;
     this.secretErrors = options.secretErrors ?? {};
+    this.releaseMigrationsError = options.releaseMigrationsError;
+    this.releaseDeployError = options.releaseDeployError;
   }
 
   private record(name: string): void {
@@ -205,6 +220,131 @@ export class MockWrangler implements WranglerPort {
       throw failure;
     }
   }
+
+  async applyReleaseMigrations(input: WranglerReleaseMigrationInput): Promise<readonly string[]> {
+    this.record("applyReleaseMigrations");
+    this.releaseMigrationInputs.push({ ...input });
+    if (this.releaseMigrationsError !== undefined) {
+      throw this.releaseMigrationsError;
+    }
+    return input.manifest.migrations.map((migration) => migration.name);
+  }
+
+  async deployRelease(input: WranglerReleaseDeployInput): Promise<void> {
+    this.record("deployRelease");
+    this.releaseDeployInputs.push({
+      ...input,
+      ...(input.vars !== undefined ? { vars: { ...input.vars } } : {}),
+    });
+    if (this.releaseDeployError !== undefined) {
+      throw this.releaseDeployError;
+    }
+  }
+}
+
+export class MockDeployedVersion implements DeployedVersionPort {
+  readonly inputs: DeployedVersionInput[] = [];
+  private readonly versions: string[];
+  private readCount = 0;
+  readonly error: Error | undefined;
+
+  constructor(options: { readonly versions?: readonly string[]; readonly error?: Error } = {}) {
+    this.versions = [...(options.versions ?? ["0.1.0"])];
+    this.error = options.error;
+  }
+
+  async readVersion(input: DeployedVersionInput): Promise<{ readonly version: string }> {
+    this.inputs.push({ ...input });
+    if (this.error !== undefined) {
+      throw this.error;
+    }
+    const index = Math.min(this.readCount, this.versions.length - 1);
+    this.readCount += 1;
+    return { version: this.versions[Math.max(0, index)] ?? "0.1.0" };
+  }
+}
+
+export interface MockReleaseCatalogOptions {
+  readonly latest?: LatestReleaseInfo;
+  readonly currentManifest?: ReleaseManifest;
+  readonly downloaded?: DownloadedRelease;
+  readonly latestError?: Error;
+  readonly manifestError?: Error;
+  readonly downloadError?: Error;
+}
+
+export class MockReleaseCatalog implements ReleaseCatalogPort {
+  readonly calls: string[] = [];
+  latest: LatestReleaseInfo;
+  currentManifest: ReleaseManifest | undefined;
+  downloaded: DownloadedRelease | undefined;
+  readonly latestError: Error | undefined;
+  readonly manifestError: Error | undefined;
+  readonly downloadError: Error | undefined;
+
+  constructor(options: MockReleaseCatalogOptions = {}) {
+    this.latest = options.latest ?? {
+      tag: "v0.2.0",
+      version: "0.2.0",
+      commitSha: "2222222222222222222222222222222222222222",
+      notes: "Release notes",
+    };
+    this.currentManifest = options.currentManifest;
+    this.downloaded = options.downloaded;
+    this.latestError = options.latestError;
+    this.manifestError = options.manifestError;
+    this.downloadError = options.downloadError;
+  }
+
+  async getLatestRelease(): Promise<LatestReleaseInfo> {
+    this.calls.push("getLatestRelease");
+    if (this.latestError !== undefined) {
+      throw this.latestError;
+    }
+    return this.latest;
+  }
+
+  async getReleaseManifest(version: string): Promise<ReleaseManifest | undefined> {
+    this.calls.push(`getReleaseManifest:${version}`);
+    if (this.manifestError !== undefined) {
+      throw this.manifestError;
+    }
+    return this.currentManifest;
+  }
+
+  async downloadRelease(input: {
+    readonly tag: string;
+    readonly version: string;
+    readonly commitSha: string;
+  }): Promise<DownloadedRelease> {
+    this.calls.push(`downloadRelease:${input.tag}`);
+    if (this.downloadError !== undefined) {
+      throw this.downloadError;
+    }
+    if (this.downloaded === undefined) {
+      throw new Error("MockReleaseCatalog downloaded release is not configured");
+    }
+    return this.downloaded;
+  }
+}
+
+export function createMockRelease(input: {
+  readonly manifest: ReleaseManifest;
+  readonly workerModules?: ReadonlyMap<string, Uint8Array>;
+  readonly assets?: ReadonlyMap<string, Uint8Array>;
+  readonly migrations?: ReadonlyMap<string, Uint8Array>;
+}): DownloadedRelease {
+  const bundle: VerifiedReleaseBundle = {
+    manifest: input.manifest,
+    workerModules: input.workerModules ?? new Map(),
+    assets: input.assets ?? new Map(),
+    migrations: input.migrations ?? new Map(),
+  };
+  return {
+    manifest: input.manifest,
+    bundle,
+    checksums: new Map(),
+  };
 }
 
 export interface MockVerifierOptions {

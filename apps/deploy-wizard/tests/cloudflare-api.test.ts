@@ -42,19 +42,22 @@ function createFetch(handler: (request: CapturedRequest) => Promise<Response> | 
   return { fetchImpl, requests };
 }
 
-async function expectSafeError(action: () => Promise<unknown>, code: string): Promise<void> {
+async function expectSafeError(
+  action: () => Promise<unknown>,
+  code: string,
+): Promise<DeploymentError> {
   try {
     await action();
   } catch (error) {
     expect(error).toBeInstanceOf(DeploymentError);
     if (error instanceof DeploymentError) {
       expect(error.code).toBe(code);
-      expect(error.message).not.toContain(TEST_API_TOKEN);
-      expect(JSON.stringify({ message: error.message, stack: error.stack })).not.toContain(
-        TEST_API_TOKEN,
-      );
+      const serialized = JSON.stringify({ message: error.message, stack: error.stack });
+      expect(serialized).not.toContain(TEST_API_TOKEN);
+      expect(serialized).not.toContain(TEST_ACCOUNT_ID);
+      return error;
     }
-    return;
+    throw error;
   }
   throw new Error("Expected Cloudflare API error");
 }
@@ -174,6 +177,107 @@ describe("CloudflareApiAdapter", () => {
       redirect: "error",
     });
     expect(requests[1]?.body).not.toContain(TEST_API_TOKEN);
+  });
+
+  it("detects an existing Worker when the script endpoint returns non-JSON source", async () => {
+    const source = "export default { async fetch() { return new Response('ok'); } };";
+    const { fetchImpl, requests } = createFetch(
+      () =>
+        new Response(source, {
+          status: 200,
+          headers: { "Content-Type": "application/javascript" },
+        }),
+    );
+    const adapter = new CloudflareApiAdapter({ fetch: fetchImpl });
+    const context = { accountId: TEST_ACCOUNT_ID, apiToken: TEST_API_TOKEN };
+
+    await expect(adapter.getWorker({ ...context, workerName: "personal-ai-os" })).resolves.toEqual({
+      workerName: "personal-ai-os",
+      exists: true,
+    });
+    expect(requests[0]?.url).toBe(
+      `${CLOUDFLARE_API_BASE_URL}/accounts/${TEST_ACCOUNT_ID}/workers/scripts/personal-ai-os`,
+    );
+  });
+
+  it("includes failed endpoint, HTTP status, and sanitized Cloudflare errors", async () => {
+    const { fetchImpl } = createFetch(() =>
+      jsonResponse(
+        {
+          success: false,
+          errors: [
+            {
+              code: 10000,
+              message: `Authentication error for ${TEST_API_TOKEN} on ${TEST_ACCOUNT_ID}`,
+            },
+            { code: 10001, message: "Second error" },
+          ],
+        },
+        500,
+      ),
+    );
+    const adapter = new CloudflareApiAdapter({ fetch: fetchImpl });
+
+    const error = await expectSafeError(
+      () =>
+        adapter.getWorker({
+          accountId: TEST_ACCOUNT_ID,
+          apiToken: TEST_API_TOKEN,
+          workerName: "personal-ai-os",
+        }),
+      "CLOUDFLARE_API_ERROR",
+    );
+
+    expect(error.message).toContain("GET /accounts/{accountId}/workers/scripts/{workerName}");
+    expect(error.message).toContain("HTTP 500");
+    expect(error.message).toContain("[10000]");
+    expect(error.message).toContain("Authentication error");
+    expect(error.message).toContain("[redacted]");
+    expect(error.message).not.toContain(TEST_API_TOKEN);
+    expect(error.message).not.toContain(TEST_ACCOUNT_ID);
+  });
+
+  it("reports non-JSON error responses with endpoint, status, and a redacted snippet", async () => {
+    const { fetchImpl } = createFetch(
+      () =>
+        new Response(`<html>bad gateway ${TEST_API_TOKEN} ${TEST_ACCOUNT_ID}</html>`, {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+    );
+    const adapter = new CloudflareApiAdapter({ fetch: fetchImpl });
+
+    const error = await expectSafeError(
+      () =>
+        adapter.listD1Databases({
+          accountId: TEST_ACCOUNT_ID,
+          apiToken: TEST_API_TOKEN,
+        }),
+      "CLOUDFLARE_API_ERROR",
+    );
+
+    expect(error.message).toContain("GET /accounts/{accountId}/d1/database");
+    expect(error.message).toContain("HTTP 502");
+    expect(error.message).toContain("non-JSON response");
+    expect(error.message).toContain("[redacted]");
+  });
+
+  it("rejects unexpected JSON response structures with endpoint and status", async () => {
+    const { fetchImpl } = createFetch(() => jsonResponse([], 200));
+    const adapter = new CloudflareApiAdapter({ fetch: fetchImpl });
+
+    const error = await expectSafeError(
+      () =>
+        adapter.listD1Databases({
+          accountId: TEST_ACCOUNT_ID,
+          apiToken: TEST_API_TOKEN,
+        }),
+      "CLOUDFLARE_API_ERROR",
+    );
+
+    expect(error.message).toContain("GET /accounts/{accountId}/d1/database");
+    expect(error.message).toContain("HTTP 200");
+    expect(error.message).toContain("unexpected JSON response structure");
   });
 
   it("resolves workers.dev origins and rejects malformed subdomain responses", async () => {

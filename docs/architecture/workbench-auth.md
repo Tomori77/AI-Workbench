@@ -1,6 +1,6 @@
 # 工作台访问认证与密钥安全
 
-> 状态（2026-12-18，阶段 2 更新）：**工作台密码登录、D1 Session、登录限流、API 默认拒绝认证中间件与前端登录/退出已实现**，并在本地 Wrangler/workerd 与真实浏览器验证（**未线上部署、未连接真实 Cloudflare 账号**）。**AI Provider 密钥加密/管理、Cloudflare Access、独立 CSRF Token/Origin 写校验中间件、Session 空闲过期/滑动续期与过期行清理 Cron 尚未实现**；下方第 4/5 节及部分扩展项保留为后续设计基线，实际行为以第 0 节与代码为准。
+> 状态（2026-12-19 更新）：**工作台密码登录、D1 Session、登录限流、API 默认拒绝认证中间件与前端登录/退出已实现**，并在本地 Wrangler/workerd 与真实浏览器验证；**工作台内 DeepSeek AI 配置（设置页 + D1 AES-GCM 密文 + 动态解析）已实现**（密钥由 `WORKBENCH_PASSWORD_HASH` 派生，哈希变更需重新填写；独立主密钥/轮换/多 Provider/撤销未实现）。**Cloudflare Access、独立 CSRF Token/Origin 写校验中间件、Session 空闲过期/滑动续期与过期行清理 Cron 尚未实现**；下方第 4/5 节及部分扩展项保留为后续设计基线，实际行为以第 0 节与代码为准。
 
 ## 0. 阶段 2 实现状态（2026-12-18）
 
@@ -57,13 +57,15 @@
 1. **部署级 Secrets（单用户/单密钥推荐起步）**：如 `DEEPSEEK_API_KEY` 作为 Worker Secret 注入；与现有 `packages/ai` V0.1 `DEEPSEEK_API_KEY` 配置一致，密钥不进入 D1；前端只显示“已配置”。
 2. **应用内管理多 Provider/多密钥（轻量核心功能）**：密钥经加密后存 D1，密文解密仅在 Worker 内执行 AI 请求时发生；前端提供掩码展示、更新、撤销，不提供明文读取接口。
 
+**当前实现（2026-12-19，最小首次上线版）**：工作台“设置”页支持 DeepSeek API Key/Base URL/模型；密文存 D1 `ai_provider_config`（迁移 `0003_ai_provider_config.sql`），AES-256-GCM + 随机 96-bit IV + AAD 绑定 provider，密钥由当前 `WORKBENCH_PASSWORD_HASH` 域分离 SHA-256 派生；`GET/PUT/DELETE /api/v1/settings/ai` 受 Session 保护且 `no-store`，不返回明文；组合根 `resolveAiService()` 动态构建 DeepSeek `AiService`（未改 `AiService`/`AiProvider` 接口），无 D1 配置时回退 env `DEEPSEEK_API_KEY`。限制：密码哈希轮换/重新部署重算哈希后需重新填写 AI Key（状态返回 `needsReconfiguration`）；独立主密钥/key ring/多 Provider/撤销未实现。
+
 ### 5.2 加密存储设计（应用内管理路径）
 
 - **密钥材料隔离**：主加密密钥（如 `DATA_ENCRYPTION_KEY` / 带版本的 key ring，至少 AES-256-GCM 密钥）只放 Workers Secrets，不存 D1/R2/前端/Queue；每个环境独立生成；不同用途用独立密钥或 key 版本隔离。
 - **算法**：Cloudflare Web Crypto 支持 AES-GCM；每条 Provider 密钥使用独立随机 96-bit IV，AAD 绑定记录 ID/Provider/字段/版本（防密文替换）；D1 只存 `ciphertext`、`iv`、`auth_tag`/组合格式、`algorithm`、`key_version`、provider 标识、显示名称/label、非敏感掩码提示（如最后 4 位若产品接受）、创建/更新/撤销时间。
 - **读取/更新/撤销**：无 GET 明文 API；更新用新密文覆盖并更新 `key_version`/时间；撤销删除密文/标记 revoked 并阻止后续调用；解密失败只返回通用配置错误；密钥轮换时用旧 key_version 解密新 key_version 重加密（后台/请求触发的有界任务，不打印明文）。
 - **日志/错误**：统一 Logger redaction，禁止打印请求 headers、Authorization、provider 响应原文和配置对象；Provider 错误消息做脱敏/截断；调试开关不得输出密文/明文/临时解密结果；审计只记录操作类型、provider、记录 ID、结果码。
-- **与现有 `packages/ai` 兼容性**：现有 `createAiModule()` 在 `register` 时读取模块 config 的 `DEEPSEEK_API_KEY` 创建 Provider，`AiService`/`AiProvider` 公共接口不要求重写；应用内 D1 加密密钥需要后续在组合根增加**凭据解析/密钥提供者适配器**（如按 provider 创建/选择 Provider 实例或运行时解析凭据），不破坏已有接口，具体最小改动待确认；Worker 免费 CPU/AI SSE 兼容性仍需验证。
+- **与现有 `packages/ai` 兼容性**：现有 `createAiModule()` 在 `register` 时读取模块 config 的 `DEEPSEEK_API_KEY` 创建 Provider，`AiService`/`AiProvider` 公共接口不要求重写；2026-12-19 已在组合根实现最小动态凭据解析（`createAiSettingsService().resolveAiService()` + `createAiRuntime()`），不破坏已有接口，env 配置保留回退；主密钥独立于密码哈希、多版本轮换与 Workers 免费 CPU/AI SSE 兼容性仍待后续验证。
 - **密钥使用范围**：Provider 密钥只用于 Cloudflare Worker 向用户自己的 Provider 发起请求；不使用 Cloudflare AI；请求超时/取消/重试保留现有 AI 语义；不把密钥放入聊天记录、任务、缓存或备份导出。
 
 ### 5.3 与增强节点共享密钥的安全方式
@@ -87,6 +89,6 @@
 - Session TTL/空闲上限默认值、Cookie SameSite 具体选择、CSRF 是否只需 Origin 校验：当前实现为 7 天绝对过期、无空闲续期、`SameSite=Lax`、CORS 白名单、无独立 CSRF Token/Origin 中间件；是否补充 CSRF/严格 Origin 校验待确认。
 - 单用户还是多用户模型；密码修改是否仅通过部署 Secret 更新（当前推荐且当前实现）：当前为单用户 + Secret 更新（需重新部署/重启 isolate 使新 Secret 生效并触发 credential_version 失效）。
 - Cloudflare Access 是否启用、域名/IdP 方案及免费额度当前条款。
-- AI Provider 密钥默认仅用 Environment Secret 还是启用 D1 加密管理；主加密密钥轮换/多版本具体格式；`packages/ai` 对接动态凭据的最小修改方案（尚未实现）。
+- AI Provider 密钥默认仅用 Environment Secret 还是启用 D1 加密管理（2026-12-19 已实现最小工作台内 D1 加密 DeepSeek 配置，密钥由 `WORKBENCH_PASSWORD_HASH` 派生，env `DEEPSEEK_API_KEY` 保留回退）；独立主密钥轮换/多版本 key ring/多 Provider 仍待确认与实现。
 - 节点通过 Cloudflare AI 代理 vs 本地独立 Key 的选择；短期凭证/代理端点细节待增强节点阶段验证。
 - 过期 Session / 登录限流记录的 Cron 清理；登录失败/锁定监控与审计日志脱敏策略（当前未记录敏感值）。

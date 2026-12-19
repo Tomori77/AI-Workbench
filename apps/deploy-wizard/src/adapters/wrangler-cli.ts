@@ -1,8 +1,8 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 
 import { DeploymentError } from "../errors.js";
 import { resolveDefaultRepoRoot, resolveProjectPaths } from "../types.js";
@@ -12,6 +12,8 @@ import type {
   WranglerDeployInput,
   WranglerMigrationInput,
   WranglerPort,
+  WranglerReleaseDeployInput,
+  WranglerReleaseMigrationInput,
   WranglerSecretInput,
 } from "../types.js";
 import { buildProductionWranglerConfig, loadBaseWranglerConfig } from "../wrangler-config.js";
@@ -33,6 +35,18 @@ interface TempConfig {
 
 const BUILD_TIMEOUT_MS = 300_000;
 const COMMAND_TIMEOUT_MS = 300_000;
+const FORBIDDEN_RELEASE_VAR_NAME =
+  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWORD_HASH|API_KEY|ACCOUNT_ID|PRIVATE_KEY)(?:_|$)/i;
+
+function safeReleasePath(root: string, relativePath: string): string {
+  const cleaned = relativePath.replace(/^\/+/, "");
+  const rootResolved = resolve(root);
+  const target = resolve(rootResolved, cleaned);
+  if (target !== rootResolved && !target.startsWith(`${rootResolved}${sep}`)) {
+    throw new DeploymentError("WORKSPACE_ERROR", "Unsafe release file path");
+  }
+  return target;
+}
 
 export function resolveWranglerBinPath(): string {
   const require = createRequire(import.meta.url);
@@ -200,6 +214,152 @@ export class WranglerCliAdapter implements WranglerPort {
     }
   }
 
+  async applyReleaseMigrations(input: WranglerReleaseMigrationInput): Promise<readonly string[]> {
+    const temp = await this.createTempDirectory("release-migrations");
+    try {
+      const migrationsDir = join(temp.directory, "migrations");
+      await mkdir(migrationsDir, { recursive: true });
+      for (const [name, bytes] of input.migrations) {
+        const target = safeReleasePath(migrationsDir, name);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, bytes);
+      }
+      const base = await loadBaseWranglerConfig(this.project.wranglerConfigPath);
+      const config = buildProductionWranglerConfig(base, {
+        project: this.project,
+        databaseId: input.databaseId,
+        origin: "https://localhost",
+        vars: {},
+      });
+      config.name = input.workerName;
+      config.d1_databases = [
+        {
+          binding: input.manifest.runtime.database_binding,
+          database_name: input.manifest.runtime.database_name,
+          database_id: input.databaseId,
+          migrations_dir: migrationsDir,
+        },
+      ];
+      const configPath = join(temp.directory, "wrangler.json");
+      await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      const request: CommandRequest = {
+        command: process.execPath,
+        args: [
+          this.wranglerBinPath,
+          "d1",
+          "migrations",
+          "apply",
+          input.manifest.runtime.database_name,
+          "--remote",
+          "--config",
+          configPath,
+        ],
+        cwd: this.project.repoRoot,
+        env: this.wranglerEnvironment(input),
+        timeoutMs: COMMAND_TIMEOUT_MS,
+      };
+      await this.execute(request, "MIGRATIONS_FAILED", "Remote D1 migration failed", "migrations");
+      return input.manifest.migrations.map((migration) => migration.name);
+    } catch (error) {
+      if (error instanceof DeploymentError) {
+        throw error;
+      }
+      throw new DeploymentError("MIGRATIONS_FAILED", "Remote D1 migration failed", {
+        step: "migrations",
+      });
+    } finally {
+      await temp.cleanup();
+    }
+  }
+
+  async deployRelease(input: WranglerReleaseDeployInput): Promise<void> {
+    const temp = await this.createTempDirectory("release-deploy");
+    try {
+      const workerDir = join(temp.directory, "worker");
+      const assetsDir = join(temp.directory, "assets");
+      await mkdir(workerDir, { recursive: true });
+      await mkdir(assetsDir, { recursive: true });
+      for (const [modulePath, bytes] of input.bundle.workerModules) {
+        const target = safeReleasePath(workerDir, modulePath);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, bytes);
+      }
+      for (const [assetPath, bytes] of input.bundle.assets) {
+        const target = safeReleasePath(assetsDir, assetPath);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, bytes);
+      }
+      const mainPath = safeReleasePath(workerDir, input.manifest.worker.main_module);
+      const vars: Record<string, string> = {
+        ...input.manifest.runtime.vars,
+        ...(input.vars ?? {}),
+        APP_VERSION: input.manifest.releaseVersion,
+        CORS_ORIGINS: input.origin,
+      };
+      for (const name of Object.keys(vars)) {
+        if (FORBIDDEN_RELEASE_VAR_NAME.test(name)) {
+          throw new DeploymentError(
+            "INVALID_INPUT",
+            "Secret values cannot be written to the Wrangler configuration",
+          );
+        }
+      }
+      const assetConfig: Record<string, unknown> = {
+        directory: assetsDir,
+        not_found_handling: input.manifest.assets.config.not_found_handling,
+        run_worker_first: input.manifest.assets.config.run_worker_first,
+        ...(input.manifest.assets.config.html_handling !== undefined
+          ? { html_handling: input.manifest.assets.config.html_handling }
+          : {}),
+        ...(input.manifest.assets.config.base_path !== undefined
+          ? { base_path: input.manifest.assets.config.base_path }
+          : {}),
+      };
+      const config: Record<string, unknown> = {
+        name: input.workerName,
+        main: mainPath,
+        compatibility_date: input.manifest.worker.compatibility_date,
+        ...(input.manifest.worker.compatibility_flags.length > 0
+          ? { compatibility_flags: [...input.manifest.worker.compatibility_flags] }
+          : {}),
+        no_bundle: true,
+        keep_vars: true,
+        assets: assetConfig,
+        d1_databases: [
+          {
+            binding: input.manifest.runtime.database_binding,
+            database_name: input.manifest.runtime.database_name,
+            database_id: input.databaseId,
+          },
+        ],
+        vars,
+      };
+      const configPath = join(temp.directory, "wrangler.json");
+      await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      const request: CommandRequest = {
+        command: process.execPath,
+        args: [this.wranglerBinPath, "deploy", "--config", configPath],
+        cwd: this.project.repoRoot,
+        env: this.wranglerEnvironment(input),
+        timeoutMs: COMMAND_TIMEOUT_MS,
+      };
+      await this.execute(request, "DEPLOY_FAILED", "Worker deployment failed", "deploy");
+    } catch (error) {
+      if (error instanceof DeploymentError) {
+        throw error;
+      }
+      throw new DeploymentError("DEPLOY_FAILED", "Worker deployment failed", { step: "deploy" });
+    } finally {
+      await temp.cleanup();
+    }
+  }
+
   private async listMigrationFiles(): Promise<readonly string[]> {
     try {
       const entries = await readdir(this.project.migrationsDir, { withFileTypes: true });
@@ -228,6 +388,27 @@ export class WranglerCliAdapter implements WranglerPort {
       CLOUDFLARE_ACCOUNT_ID: input.accountId,
       CLOUDFLARE_API_TOKEN: input.apiToken,
       CI: "true",
+    };
+  }
+
+  private async createTempDirectory(prefix: string): Promise<{
+    readonly directory: string;
+    readonly cleanup: () => Promise<void>;
+  }> {
+    let directory: string;
+    try {
+      directory = await mkdtemp(join(this.tempDirRoot ?? tmpdir(), `ai-os-${prefix}-`));
+    } catch {
+      throw new DeploymentError(
+        "WORKSPACE_ERROR",
+        "Unable to create a temporary deployment config",
+      );
+    }
+    return {
+      directory,
+      cleanup: async () => {
+        await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      },
     };
   }
 

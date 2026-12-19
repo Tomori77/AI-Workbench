@@ -1,6 +1,6 @@
 # DATABASE
 
-> 详细说明见 `docs/database/README.md`、`docs/architecture/cloudflare-only.md`、`docs/architecture/enhancement-nodes.md`、`docs/architecture/page-tools.md`；最后核对：2026-12-18。
+> 详细说明见 `docs/database/README.md`、`docs/architecture/cloudflare-only.md`、`docs/architecture/enhancement-nodes.md`、`docs/architecture/page-tools.md`；最后核对：2026-12-19。
 
 ## 当前实现（本地/开发 Node 模式 + 阶段 1 D1 最小骨架）
 
@@ -12,11 +12,12 @@
 - `packages/database/src/client.ts`：`createDatabaseClient({ connectionString, maxConnections?, onPoolError? })` 返回 `{ db, pool, checkConnection(), close() }`；`db` 为 Node PG Drizzle 实例。
 - 迁移规则：所有结构变更必须通过 Migration，历史 Migration 禁止修改；工作流见 `docs/database/README.md`。
 - 该实现保留为本地开发/可选适配器，不是 Cloudflare 轻量核心必需依赖。
-- **D1 阶段 1 骨架 + 阶段 2 认证表（已本地验证）**：`packages/database/src/d1/client.ts` 提供 `createD1Client()` 与 `checkConnection()`（`database.prepare("SELECT 1").first()`；缺少绑定/查询失败抛错）；`D1PreparedStatementLike` 支持 `bind(...values)`、`first()`、`run()`、`all()`；包根导出，同时提供 `@ai-os/database/d1` 子路径供 Worker 避免打包 PG；独立迁移目录 `packages/database/d1/migrations/`：`0001_init.sql`（占位 `SELECT 1;`）与 `0002_auth.sql`（阶段 2）：
+- **D1 阶段 1 骨架 + 阶段 2 认证表（已本地验证）**：`packages/database/src/d1/client.ts` 提供 `createD1Client()` 与 `checkConnection()`（`database.prepare("SELECT 1").first()`；缺少绑定/查询失败抛错）；`D1PreparedStatementLike` 支持 `bind(...values)`、`first()`、`run()`、`all()`；包根导出，同时提供 `@ai-os/database/d1` 子路径供 Worker 避免打包 PG；独立迁移目录 `packages/database/d1/migrations/`：`0001_init.sql`（占位 `SELECT 1;`）、`0002_auth.sql`（阶段 2）与 `0003_ai_provider_config.sql`（2026-12-19）：
   - `auth_sessions`：`id TEXT PRIMARY KEY`、`token_hash TEXT NOT NULL UNIQUE`（仅存 32 字节随机 token 的 SHA-256 十六进制）、`created_at INTEGER NOT NULL`、`expires_at INTEGER NOT NULL`、`credential_version TEXT NOT NULL`、`revoked_at INTEGER`、索引 `idx_auth_sessions_expires_at(expires_at)`。
   - `auth_login_limits`：`client_key TEXT PRIMARY KEY`（客户端标识哈希）、`failed_attempts INTEGER NOT NULL`、`window_started_at INTEGER NOT NULL`、`locked_until INTEGER`、`updated_at INTEGER NOT NULL`。
+  - `ai_provider_config`（`0003_ai_provider_config.sql`，`CREATE TABLE IF NOT EXISTS`）：`id TEXT PRIMARY KEY`（当前固定 `deepseek`）、`provider TEXT NOT NULL`、`encrypted_api_key TEXT NOT NULL`（Worker 内 AES-256-GCM 密文 `v1:<ivHex>:<cipherHex>`，密钥由 `WORKBENCH_PASSWORD_HASH` 域分离派生，不存明文）、`base_url TEXT NOT NULL`、`models_json TEXT NOT NULL`、`updated_at INTEGER NOT NULL`；与既有认证表/数据兼容，不删除不重建。
   - `packages/auth/src/d1-store.ts` 实现 D1 Session/LoginLimit stores（缺少绑定/SQL 错误包装为 503 `AUTH_UNAVAILABLE`）；Node 本地入口使用 `packages/auth/src/memory-store.ts` 内存 stores（不写入 PostgreSQL，重启丢失）。
-  - 根 `wrangler.jsonc` 绑定 `DB`/`personal-ai-os-db`；`pnpm d1:migrate:local` 已在本地应用 0001/0002；本地 workerd 验证登录写入/查询/撤销 Session、跨 Worker 重启复用 Cookie、限流读取/锁定/重置、密码哈希轮换使旧 Session 失效；无业务/文件表，未执行远程 D1 迁移或线上部署。
+  - 根 `wrangler.jsonc` 绑定 `DB`/`personal-ai-os-db`；`pnpm d1:migrate:local` 已在本地应用 0001/0002；0003 已加入迁移目录，需通过部署向导远程迁移或本地迁移应用；本地 workerd 验证登录写入/查询/撤销 Session、跨 Worker 重启复用 Cookie、限流读取/锁定/重置、密码哈希轮换使旧 Session 失效；无业务/文件表，未由本任务执行远程 D1 迁移或线上部署。
   - PostgreSQL 适配器/迁移未改动；当前 PostgreSQL 无认证表，PostgreSQL 迁移仍仅 `0000_init_pgvector.sql`。
 
 ## 目标架构（2026-12-18 修订，规划未实现）
@@ -43,11 +44,11 @@
 - 当前决定（2026-12-17）：暂用本地 Docker PostgreSQL（`local/.env` 指向 `localhost:5432/ai_os`）；保留为开发环境。
 - 测试服务器上的独立库 `ai_os_test` 已创建但暂不使用：服务器 PostgreSQL 未安装 pgvector，迁移 `0000_init_pgvector` 执行失败，仅留下空的 `drizzle.__drizzle_migrations`。
 - 测试服务器操作约定：不得改动其他数据库；凭据仅保存在被忽略的 `local/`，禁止提交或写入文档。
-- 阶段 1 仅修改 `packages/database`（D1 适配器/导出/测试/独立迁移与 `package.json` 子路径），未改动 PostgreSQL schema/client/Migration；阶段 2 扩展 D1 statement 接口并新增 `0002_auth.sql` 与 `packages/auth/src/d1-store.ts`（`packages/auth` 依赖 `@ai-os/database` workspace）；未改动 PostgreSQL schema/client/Migration；未执行远程 D1/线上部署。
+- 阶段 1 仅修改 `packages/database`（D1 适配器/导出/测试/独立迁移与 `package.json` 子路径），未改动 PostgreSQL schema/client/Migration；阶段 2 扩展 D1 statement 接口并新增 `0002_auth.sql` 与 `packages/auth/src/d1-store.ts`（`packages/auth` 依赖 `@ai-os/database` workspace）；2026-12-19 新增 `0003_ai_provider_config.sql`（仅 D1）；未改动 PostgreSQL schema/client/Migration；未执行远程 D1/线上部署。
 - 本地 D1 迁移状态位于 `.wrangler/state`（已忽略，测试后清理）；本地 `.dev.vars` 测试哈希已在验证后删除；凭据仅保存在被忽略的 `local/`，禁止提交或写入文档。
 
 ## 待办
 
-- 轻量核心 D1 业务 schema/迁移（bookmarks、files、AI provider 密钥密文、enhancement_nodes、jobs/leases/outbox 等）尚未设计实现；当前仅最小 D1 适配器、占位基线迁移与阶段 2 认证表。
+- 轻量核心 D1 业务 schema/迁移（bookmarks、files、enhancement_nodes、jobs/leases/outbox 等）尚未设计实现；当前 D1 有最小适配器、占位基线、阶段 2 认证表与 2026-12-19 新增 `ai_provider_config` 密文配置表。
 - 过期 Session / 登录限流记录 Cron 清理、D1 Repository/契约测试、Drizzle D1 链路、R2 协作、节点数据备份/恢复脚本、Embedding Provider 均待用户确认后分阶段实现。
 - 若未来采用外部 PG/测试服务器，需先解决 pgvector/外部服务与 Hyperdrive 等价性等独立评估；不作为轻量核心前提。

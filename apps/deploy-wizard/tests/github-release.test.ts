@@ -8,7 +8,12 @@ import {
 } from "../src/release/artifact.js";
 import { formatChecksums, sha256Hex } from "../src/release/checksums.js";
 import { ReleaseError } from "../src/release/errors.js";
-import { downloadReleaseArtifacts, parseGitHubRelease } from "../src/release/github-release.js";
+import {
+  downloadReleaseArtifacts,
+  downloadReleaseManifest,
+  fetchLatestStableRelease,
+  parseGitHubRelease,
+} from "../src/release/github-release.js";
 import {
   createReleaseFixture,
   FIXTURE_COMMIT,
@@ -18,19 +23,23 @@ import {
 } from "./release-fixtures.js";
 
 const API_RELEASE_URL = `https://api.github.com/repos/Tomori77/AI-Workbench/releases/tags/${FIXTURE_TAG}`;
+const API_LATEST_URL = "https://api.github.com/repos/Tomori77/AI-Workbench/releases/latest";
 const API_COMMIT_URL = `https://api.github.com/repos/Tomori77/AI-Workbench/commits/${FIXTURE_TAG}`;
 const ASSET_BASE_URL = `https://github.com/Tomori77/AI-Workbench/releases/download/${FIXTURE_TAG}`;
 const REDIRECT_BASE_URL = "https://release-assets.githubusercontent.com/release";
 
 interface MockOptions {
   readonly release?: unknown;
+  readonly latest?: unknown;
   readonly commit?: unknown;
   readonly assetData?: Readonly<Record<string, Uint8Array>>;
   readonly assetResponse?: (name: string, data: Uint8Array) => Response;
   readonly extraResponses?: Readonly<Record<string, () => Response>>;
   readonly releaseStatus?: number;
+  readonly latestStatus?: number;
   readonly commitStatus?: number;
   readonly releaseBody?: string;
+  readonly latestBody?: string;
 }
 
 function defaultAssetData(fixture: ReleaseFixture): Record<string, Uint8Array> {
@@ -70,6 +79,16 @@ function createMock(
     const extra = options.extraResponses?.[url];
     if (extra !== undefined) {
       return extra();
+    }
+    if (url === API_LATEST_URL) {
+      const status = options.latestStatus ?? 200;
+      if (status !== 200) {
+        return new Response(null, { status });
+      }
+      return new Response(options.latestBody ?? JSON.stringify(options.latest ?? release), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
     }
     if (url === API_RELEASE_URL) {
       const status = options.releaseStatus ?? 200;
@@ -540,6 +559,117 @@ describe("GitHub release download validation", () => {
           maxMetadataBytes: 5,
         }),
       "RELEASE_DOWNLOAD_FAILED",
+    );
+  });
+});
+
+describe("Latest stable release and manifest lookup", () => {
+  it("reads the latest stable release version, commit, and bounded release notes", async () => {
+    const assetData = defaultAssetData(fixture);
+    const notes = "## 更新内容\n\n- 修复线上验证\n- 新增版本更新入口\n";
+    const { fetchImpl, calls } = createMock(fixture, {
+      latest: { ...releaseMetadata(assetData), body: notes },
+    });
+
+    const latest = await fetchLatestStableRelease({ fetchImpl });
+
+    expect(latest).toEqual({
+      tag: FIXTURE_TAG,
+      version: FIXTURE_VERSION,
+      commitSha: FIXTURE_COMMIT,
+      notes,
+    });
+    expect(calls).toEqual([API_LATEST_URL, API_COMMIT_URL]);
+  });
+
+  it("truncates oversized release notes instead of rejecting the release", async () => {
+    const assetData = defaultAssetData(fixture);
+    const { fetchImpl } = createMock(fixture, {
+      latest: { ...releaseMetadata(assetData), body: "x".repeat(25_000) },
+    });
+
+    const latest = await fetchLatestStableRelease({ fetchImpl });
+    expect(latest.notes).toHaveLength(20_000);
+  });
+
+  it("rejects draft, prerelease, malformed, incomplete, and mismatched latest releases", async () => {
+    const assetData = defaultAssetData(fixture);
+    const base = releaseMetadata(assetData);
+    const assets = base.assets as Record<string, unknown>[];
+
+    for (const latest of [
+      { ...base, draft: true },
+      { ...base, prerelease: true },
+      { ...base, tag_name: "v0.1.0-beta.1" },
+      { ...base, tag_name: "latest" },
+      { ...base, assets: assets.filter((asset) => asset.name !== RELEASE_MANIFEST_FILE) },
+      { ...base, target_commitish: "f".repeat(40) },
+    ]) {
+      const { fetchImpl } = createMock(fixture, { latest });
+      await expectDownloadError(() => fetchLatestStableRelease({ fetchImpl }), "RELEASE_INVALID");
+    }
+
+    const wrongCommit = createMock(fixture, {
+      commit: { sha: "not-a-commit-sha" },
+    });
+    await expectDownloadError(
+      () => fetchLatestStableRelease({ fetchImpl: wrongCommit.fetchImpl }),
+      "RELEASE_INVALID",
+    );
+
+    const { fetchImpl: notFoundFetch } = createMock(fixture, { latestStatus: 404 });
+    await expectDownloadError(
+      () => fetchLatestStableRelease({ fetchImpl: notFoundFetch }),
+      "RELEASE_DOWNLOAD_FAILED",
+    );
+  });
+
+  it("downloads and verifies a historical release manifest without downloading the bundle", async () => {
+    const { fetchImpl, calls } = createMock(fixture);
+
+    const manifest = await downloadReleaseManifest({
+      tag: FIXTURE_TAG,
+      version: FIXTURE_VERSION,
+      fetchImpl,
+    });
+
+    expect(manifest.releaseTag).toBe(FIXTURE_TAG);
+    expect(manifest.releaseVersion).toBe(FIXTURE_VERSION);
+    expect(manifest.commitSha).toBe(FIXTURE_COMMIT);
+    expect(calls[0]).toBe(API_RELEASE_URL);
+    expect(calls[calls.length - 1]).toBe(API_COMMIT_URL);
+    expect(calls.some((url) => url.includes(RELEASE_MANIFEST_FILE))).toBe(true);
+    expect(calls.some((url) => url.includes(RELEASE_CHECKSUMS_FILE))).toBe(true);
+    expect(calls.some((url) => url.includes(bundleFileName(FIXTURE_VERSION)))).toBe(false);
+    expect(calls.some((url) => url.includes(RELEASE_WIZARD_FILE))).toBe(false);
+  });
+
+  it("rejects inconsistent release expectations and tampered historical manifests", async () => {
+    const { fetchImpl } = createMock(fixture);
+    await expectDownloadError(
+      () =>
+        downloadReleaseManifest({
+          tag: "v0.2.0",
+          version: FIXTURE_VERSION,
+          fetchImpl,
+        }),
+      "RELEASE_INVALID",
+    );
+
+    const assetData = defaultAssetData(fixture);
+    const tamperedManifest = Uint8Array.from(fixture.manifestBytes);
+    tamperedManifest[0] = (tamperedManifest[0] ?? 0) ^ 0xff;
+    const { fetchImpl: tamperedFetch } = createMock(fixture, {
+      assetData: { ...assetData, [RELEASE_MANIFEST_FILE]: tamperedManifest },
+    });
+    await expectDownloadError(
+      () =>
+        downloadReleaseManifest({
+          tag: FIXTURE_TAG,
+          version: FIXTURE_VERSION,
+          fetchImpl: tamperedFetch,
+        }),
+      "RELEASE_CHECKSUM_MISMATCH",
     );
   });
 });

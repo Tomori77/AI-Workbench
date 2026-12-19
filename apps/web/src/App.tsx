@@ -2,13 +2,14 @@ import { Activity, Database, LogOut, RefreshCw, Server, Sparkles } from "lucide-
 import { useState } from "react";
 import { AiChatPage } from "@/components/ai-chat/ai-chat-page";
 import { LoginPage } from "@/components/login-page";
+import { SettingsPage } from "@/components/settings-page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/hooks/use-auth";
 import { useSystemHealth, type SystemHealthState } from "@/hooks/use-system-health";
 
-type WorkbenchView = "system" | "ai-chat";
+type WorkbenchView = "system" | "ai-chat" | "settings";
 
 const workbenchModules = [
   {
@@ -26,8 +27,8 @@ const workbenchModules = [
   {
     id: "settings",
     name: "Settings",
-    description: "模型、工具与系统设置",
-    available: false,
+    description: "AI Provider 与系统设置",
+    available: true,
   },
 ] as const;
 
@@ -192,7 +193,7 @@ function SystemStatusPage() {
         <div className="space-y-1">
           <h2 className="text-base font-semibold tracking-tight">业务模块</h2>
           <p className="text-sm text-muted-foreground">
-            AI Chat 已接入顶部导航，Dashboard 与 Settings 仍在规划中。
+            AI Chat 与 Settings 已接入顶部导航，Dashboard 仍在规划中。
           </p>
         </div>
         <div className="grid gap-4 sm:grid-cols-3">
@@ -260,6 +261,14 @@ function Workbench({
               >
                 AI 对话
               </Button>
+              <Button
+                variant={activeView === "settings" ? "secondary" : "ghost"}
+                size="sm"
+                aria-current={activeView === "settings" ? "page" : undefined}
+                onClick={() => setActiveView("settings")}
+              >
+                设置
+              </Button>
             </nav>
             <Button variant="ghost" size="sm" onClick={() => void onLogout()}>
               <LogOut />
@@ -271,8 +280,10 @@ function Workbench({
 
       {activeView === "system" ? (
         <SystemStatusPage />
-      ) : (
+      ) : activeView === "ai-chat" ? (
         <AiChatPage onUnauthorized={onSessionExpired} />
+      ) : (
+        <SettingsPage onUnauthorized={onSessionExpired} />
       )}
 
       <footer className="border-t">

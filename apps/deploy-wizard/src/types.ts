@@ -1,6 +1,9 @@
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { DownloadedRelease, LatestReleaseInfo } from "./release/github-release.js";
+import type { ReleaseManifest, VerifiedReleaseBundle } from "./release/types.js";
+
 export const DEFAULT_WORKER_NAME = "personal-ai-os";
 export const DEFAULT_D1_DATABASE_NAME = "personal-ai-os-db";
 export const DEFAULT_APP_VERSION = "0.1.0";
@@ -100,12 +103,31 @@ export interface WranglerSecretInput extends CloudflareApiContext {
   readonly value: string;
 }
 
+export interface WranglerReleaseMigrationInput extends CloudflareApiContext {
+  readonly workerName: string;
+  readonly databaseId: string;
+  readonly manifest: ReleaseManifest;
+  readonly migrations: ReadonlyMap<string, Uint8Array>;
+}
+
+export interface WranglerReleaseDeployInput extends CloudflareApiContext {
+  readonly workerName: string;
+  readonly databaseName: string;
+  readonly databaseId: string;
+  readonly origin: string;
+  readonly manifest: ReleaseManifest;
+  readonly bundle: VerifiedReleaseBundle;
+  readonly vars?: Readonly<Record<string, string>>;
+}
+
 export interface WranglerPort {
   inspectWorkspace(): Promise<LocalWorkspaceInspection>;
   buildWorkspace(): Promise<void>;
   applyRemoteMigrations(input: WranglerMigrationInput): Promise<readonly string[]>;
   deployWorkerAndAssets(input: WranglerDeployInput): Promise<void>;
   putWorkerSecret(input: WranglerSecretInput): Promise<void>;
+  applyReleaseMigrations(input: WranglerReleaseMigrationInput): Promise<readonly string[]>;
+  deployRelease(input: WranglerReleaseDeployInput): Promise<void>;
 }
 
 export interface OnlineVerificationInput {
@@ -116,6 +138,12 @@ export interface OnlineVerificationInput {
 export interface OnlineVerificationCheck {
   readonly id: "frontend" | "health" | "auth-protection" | "login" | "session" | "logout";
   readonly ok: boolean;
+  /** Failed check URL; contains no credentials, query, or secrets. */
+  readonly url?: string;
+  /** HTTP status observed for a failed check, when a response was received. */
+  readonly status?: number;
+  /** Safe, bounded failure summary; never includes passwords, cookies, or tokens. */
+  readonly detail?: string;
 }
 
 export interface OnlineVerificationResult {
@@ -125,6 +153,91 @@ export interface OnlineVerificationResult {
 
 export interface OnlineVerifierPort {
   verify(input: OnlineVerificationInput): Promise<OnlineVerificationResult>;
+}
+
+export interface DeployedVersionInput {
+  readonly origin: string;
+}
+
+export interface DeployedVersionPort {
+  readVersion(input: DeployedVersionInput): Promise<{ readonly version: string }>;
+}
+
+export interface ReleaseCatalogPort {
+  getLatestRelease(): Promise<LatestReleaseInfo>;
+  getReleaseManifest(version: string): Promise<ReleaseManifest | undefined>;
+  downloadRelease(input: {
+    readonly tag: string;
+    readonly version: string;
+    readonly commitSha: string;
+  }): Promise<DownloadedRelease>;
+}
+
+export type UpdateComponentId = "worker" | "assets" | "migrations";
+
+export interface UpdateComponent {
+  readonly id: UpdateComponentId;
+  readonly changed: boolean;
+  readonly required: boolean;
+  /** Components that must be selected together with this component. */
+  readonly requires: readonly UpdateComponentId[];
+  readonly reason?: string;
+  readonly details: readonly string[];
+}
+
+export interface UpdateMigrationPreview {
+  readonly name: string;
+  readonly sql: string;
+}
+
+export interface UpdatePlan {
+  readonly planId: string;
+  readonly createdAt: string;
+  readonly updateAvailable: boolean;
+  readonly origin: string;
+  readonly workerName: string;
+  readonly databaseName: string;
+  readonly databaseId: string;
+  readonly currentVersion: string;
+  readonly targetVersion: string;
+  readonly releaseNotes: string;
+  readonly components: readonly UpdateComponent[];
+  readonly requiredComponents: readonly UpdateComponentId[];
+  readonly dependencyRules: readonly string[];
+  readonly migrationPreviews: readonly UpdateMigrationPreview[];
+  readonly migrationImpact: string;
+  readonly actions: readonly string[];
+  readonly nonActions: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+export interface UpdateApproval {
+  readonly planId: string;
+  readonly confirmed: boolean;
+  readonly selectedComponents: readonly UpdateComponentId[];
+}
+
+export type UpdateComponentStatus = "updated" | "no-update" | "skipped" | "failed";
+
+export interface UpdateComponentResult {
+  readonly id: UpdateComponentId;
+  readonly status: UpdateComponentStatus;
+  readonly detail?: string;
+  readonly migrations?: readonly string[];
+}
+
+export interface UpdateResult {
+  readonly success: boolean;
+  readonly origin: string;
+  readonly workerName: string;
+  readonly databaseName: string;
+  readonly currentVersion: string;
+  readonly targetVersion: string;
+  readonly finalVersion: string;
+  readonly components: readonly UpdateComponentResult[];
+  readonly verification?: OnlineVerificationResult;
+  readonly error?: { readonly code: string; readonly message: string };
+  readonly warnings: readonly string[];
 }
 
 export interface DeploymentPlan {

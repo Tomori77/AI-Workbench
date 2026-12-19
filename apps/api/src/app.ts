@@ -10,7 +10,9 @@ import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
+import type { AiSettingsService } from "./ai-settings.js";
 import { createAiRoutes } from "./routes/ai.js";
+import { createAiSettingsRoutes } from "./routes/ai-settings.js";
 import { createAuthRoutes } from "./routes/auth.js";
 import { createSystemRoutes } from "./routes/system.js";
 
@@ -23,6 +25,8 @@ export interface CreateAppOptions {
   startedAt?: number;
   registry?: Pick<ModuleRegistry, "checkHealth">;
   ai?: AiService;
+  resolveAi?: () => Promise<AiService | undefined>;
+  aiSettings?: AiSettingsService;
 }
 
 const PUBLIC_API_ROUTES = new Set([
@@ -84,7 +88,10 @@ export function createApp(options: CreateAppOptions): Hono {
   });
 
   app.onError((error, c) => {
-    if (c.req.path.startsWith(`${API_BASE_PATH}/auth/`)) {
+    if (
+      c.req.path.startsWith(`${API_BASE_PATH}/auth/`) ||
+      c.req.path.startsWith(`${API_BASE_PATH}/settings/`)
+    ) {
       c.header("Cache-Control", "no-store");
     }
 
@@ -142,7 +149,21 @@ export function createApp(options: CreateAppOptions): Hono {
   });
 
   const api = new Hono();
-  api.route("/ai", createAiRoutes({ ai: options.ai, logger: options.logger }));
+  api.route(
+    "/ai",
+    createAiRoutes({
+      ...(options.ai !== undefined ? { ai: options.ai } : {}),
+      ...(options.resolveAi !== undefined ? { resolveAi: options.resolveAi } : {}),
+      logger: options.logger,
+    }),
+  );
+  api.route(
+    "/settings",
+    createAiSettingsRoutes({
+      ...(options.aiSettings !== undefined ? { settings: options.aiSettings } : {}),
+      logger: options.logger,
+    }),
+  );
   api.route("/auth", createAuthRoutes({ auth: options.auth }));
   const registry = options.registry;
   api.route(

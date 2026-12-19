@@ -38,6 +38,19 @@ export {
   type AiSseUsageEvent,
   type AiUsageSource,
 } from "./ai.js";
+export {
+  AI_SETTINGS_DEFAULT_BASE_URL,
+  AI_SETTINGS_DEFAULT_MODELS,
+  AI_SETTINGS_MAX_MODELS,
+  AI_SETTINGS_PROVIDER_ID,
+  aiSettingsBaseUrlSchema,
+  aiSettingsModelsSchema,
+  aiSettingsProviderSchema,
+  aiSettingsStatusSchema,
+  aiSettingsUpdateRequestSchema,
+  type AiSettingsStatus,
+  type AiSettingsUpdateRequest,
+} from "./ai-settings.js";
 export { API_BASE_PATH, API_VERSION, SERVICE_NAME } from "./constants.js";
 export {
   apiErrorCodeSchema,

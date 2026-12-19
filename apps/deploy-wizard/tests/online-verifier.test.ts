@@ -25,8 +25,11 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 
 interface VerifierFetchOptions {
   readonly setCookieHeader?: string;
+  readonly setCookieHeaders?: readonly string[];
   readonly sessionAfterLogoutStatus?: number;
   readonly loginStatus?: number;
+  readonly frontendFailuresBeforeSuccess?: number;
+  readonly loginFailuresBeforeSuccess?: number;
   readonly networkFailure?: boolean;
 }
 
@@ -37,6 +40,8 @@ function createVerifierFetch(options: VerifierFetchOptions = {}): {
 } {
   const requests: CapturedRequest[] = [];
   const state = { loggedOut: false };
+  let frontendFailuresRemaining = options.frontendFailuresBeforeSuccess ?? 0;
+  let loginFailuresRemaining = options.loginFailuresBeforeSuccess ?? 0;
 
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -57,6 +62,13 @@ function createVerifierFetch(options: VerifierFetchOptions = {}): {
     }
 
     if (captured.method === "GET" && parsed.pathname === "/") {
+      if (frontendFailuresRemaining > 0) {
+        frontendFailuresRemaining -= 1;
+        return new Response("temporarily unavailable", {
+          status: 503,
+          headers: { "Content-Type": "text/plain" },
+        });
+      }
       return new Response("<!doctype html><html><body>workbench</body></html>", {
         status: 200,
         headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -66,16 +78,30 @@ function createVerifierFetch(options: VerifierFetchOptions = {}): {
       return jsonResponse({ status: "ok", checks: { database: "ok" } });
     }
     if (captured.method === "POST" && parsed.pathname === "/api/v1/auth/login") {
+      if (loginFailuresRemaining > 0) {
+        loginFailuresRemaining -= 1;
+        return jsonResponse(
+          { error: { code: "SERVICE_UNAVAILABLE", message: "Authentication unavailable" } },
+          503,
+        );
+      }
       if (options.loginStatus !== undefined && options.loginStatus !== 200) {
         return jsonResponse(
           { error: { code: "UNAUTHORIZED", message: "Invalid credentials" } },
           options.loginStatus,
         );
       }
-      return jsonResponse(
-        { authenticated: true, expiresAt: new Date(Date.now() + 60_000).toISOString() },
-        200,
-        { "Set-Cookie": options.setCookieHeader ?? LOGIN_SET_COOKIE },
+      const loginHeaders = new Headers({ "Content-Type": "application/json" });
+      const setCookies = options.setCookieHeaders ?? [options.setCookieHeader ?? LOGIN_SET_COOKIE];
+      for (const value of setCookies) {
+        loginHeaders.append("Set-Cookie", value);
+      }
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+        { status: 200, headers: loginHeaders },
       );
     }
     if (captured.method === "GET" && parsed.pathname === "/api/v1/auth/session") {
@@ -158,11 +184,11 @@ describe("OnlineVerifierAdapter", () => {
     expect(requests[6]?.cookie).toBe(SESSION_COOKIE);
   });
 
-  it("reports failure for invalid login cookies and does not perform authenticated checks", async () => {
+  it("reports failure for invalid login cookies with safe diagnostics", async () => {
     const { fetchImpl, requests } = createVerifierFetch({
       setCookieHeader: "__Host-ai_os_session=abc; HttpOnly; SameSite=Lax; Path=/",
     });
-    const adapter = new OnlineVerifierAdapter({ fetch: fetchImpl });
+    const adapter = new OnlineVerifierAdapter({ fetch: fetchImpl, retryDelaysMs: [] });
 
     const result = await adapter.verify({
       origin: TEST_ORIGIN,
@@ -174,10 +200,27 @@ describe("OnlineVerifierAdapter", () => {
       { id: "frontend", ok: true },
       { id: "health", ok: true },
       { id: "auth-protection", ok: true },
-      { id: "login", ok: false },
-      { id: "session", ok: false },
-      { id: "logout", ok: false },
+      {
+        id: "login",
+        ok: false,
+        url: `${TEST_ORIGIN}/api/v1/auth/login`,
+        status: 200,
+        detail: "missing or invalid session cookie",
+      },
+      {
+        id: "session",
+        ok: false,
+        url: `${TEST_ORIGIN}/api/v1/auth/session`,
+        detail: "skipped: login failed",
+      },
+      {
+        id: "logout",
+        ok: false,
+        url: `${TEST_ORIGIN}/api/v1/auth/logout`,
+        detail: "skipped: login failed",
+      },
     ]);
+    expect(JSON.stringify(result)).not.toContain(TEST_WORKBENCH_PASSWORD);
     expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
       "/",
       "/api/v1/system/health",
@@ -186,11 +229,123 @@ describe("OnlineVerifierAdapter", () => {
     ]);
   });
 
+  it("extracts the session cookie from multiple Set-Cookie headers and Expires attributes", async () => {
+    const cookieWithExpires = `${SESSION_COOKIE}; Expires=Wed, 21 Oct 2030 07:28:00 GMT; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`;
+    const { fetchImpl, requests } = createVerifierFetch({
+      setCookieHeaders: ["__cf_bm=decoy; Path=/; Secure; HttpOnly", cookieWithExpires],
+    });
+    const adapter = new OnlineVerifierAdapter({ fetch: fetchImpl });
+
+    const result = await adapter.verify({
+      origin: TEST_ORIGIN,
+      workbenchPassword: TEST_WORKBENCH_PASSWORD,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(requests.find((request) => request.url.endsWith("/api/v1/auth/session"))?.cookie).toBe(
+      SESSION_COOKIE,
+    );
+  });
+
+  it("reports failing login URL, HTTP status, and skipped session/logout checks", async () => {
+    const { fetchImpl, requests } = createVerifierFetch({ loginStatus: 503 });
+    const adapter = new OnlineVerifierAdapter({ fetch: fetchImpl, retryDelaysMs: [] });
+
+    const result = await adapter.verify({
+      origin: TEST_ORIGIN,
+      workbenchPassword: TEST_WORKBENCH_PASSWORD,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.checks.find((check) => check.id === "login")).toEqual({
+      id: "login",
+      ok: false,
+      url: `${TEST_ORIGIN}/api/v1/auth/login`,
+      status: 503,
+      detail: "login failed with HTTP 503",
+    });
+    expect(result.checks.find((check) => check.id === "session")).toEqual({
+      id: "session",
+      ok: false,
+      url: `${TEST_ORIGIN}/api/v1/auth/session`,
+      detail: "skipped: login failed",
+    });
+    expect(result.checks.find((check) => check.id === "logout")).toEqual({
+      id: "logout",
+      ok: false,
+      url: `${TEST_ORIGIN}/api/v1/auth/logout`,
+      detail: "skipped: login failed",
+    });
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain(TEST_WORKBENCH_PASSWORD);
+    expect(serialized).not.toContain(SESSION_COOKIE_VALUE);
+    expect(requests).toHaveLength(4);
+  });
+
+  it("retries transient deployment failures and still requires strict success", async () => {
+    const { fetchImpl, requests } = createVerifierFetch({
+      frontendFailuresBeforeSuccess: 1,
+      loginFailuresBeforeSuccess: 2,
+    });
+    const adapter = new OnlineVerifierAdapter({ fetch: fetchImpl, retryDelaysMs: [1, 1, 1] });
+
+    const result = await adapter.verify({
+      origin: TEST_ORIGIN,
+      workbenchPassword: TEST_WORKBENCH_PASSWORD,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.checks).toEqual([
+      { id: "frontend", ok: true },
+      { id: "health", ok: true },
+      { id: "auth-protection", ok: true },
+      { id: "login", ok: true },
+      { id: "session", ok: true },
+      { id: "logout", ok: true },
+    ]);
+    expect(
+      requests.filter((request) => request.method === "GET" && request.url === `${TEST_ORIGIN}/`),
+    ).toHaveLength(2);
+    expect(
+      requests.filter(
+        (request) =>
+          request.method === "POST" && request.url === `${TEST_ORIGIN}/api/v1/auth/login`,
+      ),
+    ).toHaveLength(3);
+  });
+
+  it("does not retry permanent login rejection", async () => {
+    const { fetchImpl, requests } = createVerifierFetch({ loginStatus: 401 });
+    const adapter = new OnlineVerifierAdapter({ fetch: fetchImpl, retryDelaysMs: [1, 1, 1] });
+
+    const result = await adapter.verify({
+      origin: TEST_ORIGIN,
+      workbenchPassword: TEST_WORKBENCH_PASSWORD,
+    });
+
+    expect(result.checks.find((check) => check.id === "login")).toEqual({
+      id: "login",
+      ok: false,
+      url: `${TEST_ORIGIN}/api/v1/auth/login`,
+      status: 401,
+      detail: "login failed with HTTP 401",
+    });
+    expect(
+      requests.filter(
+        (request) =>
+          request.method === "POST" && request.url === `${TEST_ORIGIN}/api/v1/auth/login`,
+      ),
+    ).toHaveLength(1);
+  });
+
   it("rejects cookie attributes with Domain", async () => {
     const withDomain = createVerifierFetch({
       setCookieHeader: `${SESSION_COOKIE}; HttpOnly; Secure; SameSite=Lax; Path=/; Domain=example.com`,
     });
-    const domainResult = await new OnlineVerifierAdapter({ fetch: withDomain.fetchImpl }).verify({
+    const domainResult = await new OnlineVerifierAdapter({
+      fetch: withDomain.fetchImpl,
+      retryDelaysMs: [],
+    }).verify({
       origin: TEST_ORIGIN,
       workbenchPassword: TEST_WORKBENCH_PASSWORD,
     });
@@ -199,8 +354,8 @@ describe("OnlineVerifierAdapter", () => {
   });
 
   it("handles network failures as failed checks without throwing raw errors", async () => {
-    const { fetchImpl } = createVerifierFetch({ networkFailure: true });
-    const adapter = new OnlineVerifierAdapter({ fetch: fetchImpl });
+    const { fetchImpl, requests } = createVerifierFetch({ networkFailure: true });
+    const adapter = new OnlineVerifierAdapter({ fetch: fetchImpl, retryDelaysMs: [] });
 
     const result = await adapter.verify({
       origin: TEST_ORIGIN,
@@ -209,6 +364,16 @@ describe("OnlineVerifierAdapter", () => {
 
     expect(result.ok).toBe(false);
     expect(result.checks.every((check) => !check.ok)).toBe(true);
+    expect(result.checks[0]).toEqual({
+      id: "frontend",
+      ok: false,
+      url: `${TEST_ORIGIN}/`,
+      detail: "network error",
+    });
+    expect(
+      result.checks.slice(1).every((check) => check.detail === "skipped: origin unreachable"),
+    ).toBe(true);
+    expect(requests).toHaveLength(1);
     expect(JSON.stringify(result)).not.toContain(TEST_WORKBENCH_PASSWORD);
   });
 
